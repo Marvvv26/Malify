@@ -99,11 +99,25 @@ def fetch_malwarebazaar() -> tuple[list[str], dict[str, str]]:
                     families[h] = rec[8]
         return n
 
-    try:
-        n = ingest(_csv_rows(fetch(base + MB_RECENT)))
-        print(f"MalwareBazaar recent: {n:,} samples")
-    except Exception as exc:
-        raise SystemExit(f"x MalwareBazaar recent export failed: {redact(str(exc))}") from None
+    key = abuse_key()
+    attempts = [
+        ("key in path", base + MB_RECENT, {}),
+        ("auth-key query parameter", MB_EXPORT_BASE.replace("{key}/", "") + MB_RECENT, {"params": {"auth-key": key}}),
+        ("Auth-Key header", MB_EXPORT_BASE.replace("{key}/", "") + MB_RECENT, {"headers": {"Auth-Key": key}}),
+    ]
+    problems = []
+    for label, url, kw in attempts:
+        r = S.get(url, timeout=300, **kw)
+        if r.ok:
+            n = ingest(_csv_rows(r.content))
+            print(f"MalwareBazaar recent ({label}): {n:,} samples")
+            if label != "key in path":
+                base = url.rsplit("/", 1)[0] + "/"  # use the working form for the full dump too
+            break
+        problems.append(f"{label}: HTTP {r.status_code} - {redact(r.text.strip())[:200]!r}")
+    else:
+        raise SystemExit("x MalwareBazaar export rejected every auth method:\n  " + "\n  ".join(problems)
+                         + "\nCheck the key at https://auth.abuse.ch/ (copy it again, no spaces).")
 
     for name in MB_FULL_CANDIDATES:
         try:
