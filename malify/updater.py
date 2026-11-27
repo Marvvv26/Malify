@@ -100,6 +100,9 @@ def install_from_dir(src: Path, manifest_bytes: bytes, cfg: Config) -> dict:
         (staging / "manifest.json").write_bytes(manifest_bytes)
         # Atomic-ish swap: move old aside, move new in, delete old.
         target = cfg.definitions_dir
+        # Plain-text rules left by <= 0.2.0: delete them in place first. Moving them makes
+        # Defender rescan (and quarantine) them, which looks alarming.
+        shutil.rmtree(target / "yara", ignore_errors=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         backup = target.with_name(target.name + ".old")
         if backup.exists():

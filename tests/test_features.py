@@ -121,3 +121,42 @@ def test_timeline_finds_recent_files(tmp_path, monkeypatch):
     events = timeline.build(days=1)
     names = [e.item for e in events if e.kind == "File"]
     assert "new_tool.exe" in names and "notes.txt" not in names
+
+
+def test_locked_extension_folder_is_skipped(tmp_path, monkeypatch):
+    from pathlib import Path
+    root = tmp_path / "edge"
+    for name in ("a" * 32, "b" * 32):
+        d = root / "Default" / "Extensions" / name / "1.0_0"
+        d.mkdir(parents=True)
+        (d / "manifest.json").write_text('{"name":"Ext","version":"1.0","permissions":["<all_urls>"]}')
+    monkeypatch.setattr(extensions, "_chromium_roots", lambda: [("Edge", root)])
+    real_is_file = Path.is_file
+
+    def flaky(self):
+        if "a" * 32 in str(self):
+            raise PermissionError(5, "Access is denied", str(self))
+        return real_is_file(self)
+    monkeypatch.setattr(Path, "is_file", flaky)
+    found = extensions.chromium_extensions()
+    assert [e.ext_id for e in found] == ["b" * 32]
+
+
+def test_one_failing_check_does_not_stop_the_others(monkeypatch):
+    import pytest
+    pytest.importorskip("PySide6")
+    from malify.gui.workers import ScanOptions, ScanWorker
+    from malify.malware import extensions as ext_mod
+
+    def boom(*_a, **_k):
+        raise PermissionError(5, "Access is denied")
+    monkeypatch.setattr(ext_mod, "scan_extensions", boom)
+    ran = []
+    monkeypatch.setattr("malify.malware.network.scan_network", lambda *_a, **_k: ran.append("network") or [])
+    w = ScanWorker(load_config(), ScanOptions("quick", malware=False, processes=False, persistence=False,
+                                              vulnerabilities=False, posture=False))
+    out = {}
+    w.finished.connect(lambda s: out.setdefault("s", s))
+    w.run()
+    assert ran == ["network"]
+    assert any(e.startswith("Browser extensions:") for e in out["s"].errors)

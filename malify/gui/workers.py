@@ -105,37 +105,45 @@ class ScanWorker(QObject):
 
             system = o.kind != "custom"   # custom scans only look at the chosen files
 
-            if o.processes and system and not self.cancel.is_set():
+            def phase(enabled: bool, name: str, fn) -> None:
+                """Run one check; a failure is reported but never stops the other checks."""
+                if not (enabled and system) or self.cancel.is_set():
+                    return
+                try:
+                    fn()
+                except Exception as exc:
+                    summary.errors.append(f"{name}: {type(exc).__name__}: {exc}")
+                self.stats.emit(summary.files_scanned, found)
+
+            def processes():
                 from malify.malware.processes import scan_processes
                 self.phase.emit("Checking running processes and loaded modules")
                 self.progress.emit(0, 0)
                 for f in scan_processes(scanner, progress=self.current.emit, cancel=self.cancel):
                     emit_finding(f)
-                self.stats.emit(summary.files_scanned, found)
 
-            if o.persistence and system and not self.cancel.is_set():
+            def startup():
                 self.phase.emit("Checking startup items, services and scheduled tasks")
                 self.progress.emit(0, 0)
                 self.current.emit("")
                 for f in scan_persistence(scanner):
                     emit_finding(f)
-                self.stats.emit(summary.files_scanned, found)
 
-            if o.extensions and system and not self.cancel.is_set():
+            def extensions():
                 from malify.malware.extensions import scan_extensions
                 self.phase.emit("Checking browser extensions")
                 self.current.emit("Chrome, Edge, Brave, Firefox…")
                 for f in scan_extensions(self.cfg.definitions_dir):
                     emit_finding(f)
 
-            if o.network and system and not self.cancel.is_set():
+            def network():
                 from malify.malware.network import scan_network
                 self.phase.emit("Checking network connections")
                 self.current.emit("")
                 for f in scan_network(self.cfg.definitions_dir):
                     emit_finding(f)
 
-            if o.posture and system and not self.cancel.is_set():
+            def settings():
                 from malify import posture
                 self.phase.emit("Checking Windows security settings")
                 self.current.emit("Defender, firewall, BitLocker, Secure Boot, UAC, SMBv1, RDP…")
@@ -144,8 +152,12 @@ class ScanWorker(QObject):
                 for f in posture.to_findings(results):
                     emit_finding(f)
 
-            if o.vulnerabilities and system and not self.cancel.is_set():
-                self._vuln_phase(summary, emit_finding)
+            phase(o.processes, "Running processes", processes)
+            phase(o.persistence, "Startup items", startup)
+            phase(o.extensions, "Browser extensions", extensions)
+            phase(o.network, "Network connections", network)
+            phase(o.posture, "Windows security settings", settings)
+            phase(o.vulnerabilities, "Vulnerable software", lambda: self._vuln_phase(summary, emit_finding))
         except Exception as exc:  # surface engine errors in the UI instead of crashing
             summary.errors.append(f"{type(exc).__name__}: {exc}")
         summary.cancelled = self.cancel.is_set()
