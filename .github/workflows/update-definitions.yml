@@ -73,4 +73,8 @@ jobs:
               --notes "Rolling release. Updated daily by GitHub Actions." --latest=false
           fi
           gh release upload definitions dist/definitions/* --clobber
+          # Remove assets that are no longer part of the bundle (e.g. the old plain-text yara.zip)
+          for a in $(gh release view definitions --json assets -q '.assets[].name'); do
+            [ -f "dist/definitions/$a" ] || gh release delete-asset definitions "$a" -y
+          done
           gh release edit definitions --notes "Rolling release, updated daily. Current version: ${VERSION}"
