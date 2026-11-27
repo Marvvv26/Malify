@@ -38,7 +38,7 @@ class Config:
     definitions_url: str = "https://github.com/Marvvv26/Malify/releases/download/definitions"
     # Base64 Ed25519 public key used to verify manifest.json.sig. Empty = verification
     # is skipped with a warning (fine for development, not for real use).
-    definitions_public_key: str = ""
+    definitions_public_key: str = "eO3PhmAaHsnTOUvvOKbopmWLB0tAZXktLvfRFBbOHq8="
     # Paths (prefixes) and SHA256 hashes that are never reported.
     exclude_paths: list[str] = field(default_factory=list)
     allow_hashes: list[str] = field(default_factory=list)
