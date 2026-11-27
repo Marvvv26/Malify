@@ -58,6 +58,7 @@ def test_authenticode_on_windows(tmp_path):
     unsigned = tmp_path / "unsigned.exe"
     unsigned.write_bytes(b"MZ" + b"\0" * 1024)
     res = signing.verify([explorer, str(unsigned)])
-    print(res)
+    print(res, signing.LAST_ERROR)
+    assert res, f"no output; stderr: {signing.LAST_ERROR}"
     assert res[explorer]["valid"] and "Microsoft" in res[explorer]["signer"]
     assert res[str(unsigned)]["valid"] is False

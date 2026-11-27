@@ -17,21 +17,26 @@ SIGNABLE = (".exe", ".dll", ".sys", ".msi", ".ps1", ".psm1", ".scr", ".cpl", ".o
             ".msix", ".vbs", ".js")
 
 _SCRIPT = r"""
-$ErrorActionPreference = 'SilentlyContinue'
-$paths = [Console]::In.ReadToEnd() | ConvertFrom-Json
-$out = foreach ($p in $paths) {
-  $s = Get-AuthenticodeSignature -LiteralPath $p
-  if ($s) {
-    [pscustomobject]@{
-      Path = $p; Status = $s.Status.ToString(); Message = $s.StatusMessage;
-      Signer = $s.SignerCertificate.Subject; Issuer = $s.SignerCertificate.Issuer;
-      Expires = if ($s.SignerCertificate) { $s.SignerCertificate.NotAfter.ToString('o') } else { $null };
-      Catalog = $s.SignatureType.ToString()
-    }
+$ErrorActionPreference = 'Continue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$paths = @(Get-Content -Raw -LiteralPath $env:MALIFY_SIG_LIST -Encoding UTF8 | ConvertFrom-Json)
+$out = New-Object System.Collections.ArrayList
+foreach ($p in $paths) {
+  try { $s = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction Stop } catch { continue }
+  $signer = $null; $issuer = $null; $expires = $null
+  if ($s.SignerCertificate) {
+    $signer = $s.SignerCertificate.Subject
+    $issuer = $s.SignerCertificate.Issuer
+    $expires = $s.SignerCertificate.NotAfter.ToString('o')
   }
+  [void]$out.Add([pscustomobject]@{
+    Path = [string]$p; Status = $s.Status.ToString(); Message = [string]$s.StatusMessage
+    Signer = $signer; Issuer = $issuer; Expires = $expires; Kind = $s.SignatureType.ToString()
+  })
 }
-@($out) | ConvertTo-Json -Depth 3 -Compress
+ConvertTo-Json -InputObject @($out) -Depth 3 -Compress
 """
+LAST_ERROR = ""
 
 
 def common_name(subject: str | None) -> str:
@@ -46,16 +51,32 @@ def verify(paths: list[str], timeout: int = 300) -> dict[str, dict]:
     paths = [p for p in dict.fromkeys(paths) if p.lower().endswith(SIGNABLE)]
     if not IS_WINDOWS or not paths:
         return {}
+    global LAST_ERROR
+    import os
+    import tempfile
+
     out: dict[str, dict] = {}
     for i in range(0, len(paths), 400):
         chunk = paths[i:i + 400]
+        # Paths go through a temp JSON file (never the command line) to avoid any quoting issues.
+        fd, list_file = tempfile.mkstemp(suffix=".json", prefix="malify-sig-")
         try:
-            r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _SCRIPT],
-                               input=json.dumps(chunk), capture_output=True, text=True, encoding="utf-8",
-                               timeout=timeout, creationflags=_NO_WINDOW)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(chunk, fh)
+            env = dict(os.environ, MALIFY_SIG_LIST=list_file)
+            r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                "-Command", _SCRIPT], capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=timeout, creationflags=_NO_WINDOW, env=env)
+            LAST_ERROR = r.stderr.strip()[:2000]
             data = json.loads(r.stdout) if r.stdout.strip() else []
-        except (OSError, subprocess.TimeoutExpired, ValueError):
+        except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+            LAST_ERROR = f"{type(exc).__name__}: {exc}"
             continue
+        finally:
+            try:
+                os.unlink(list_file)
+            except OSError:
+                pass
         for d in data if isinstance(data, list) else [data]:
             status = d.get("Status") or "Unknown"
             out[d.get("Path")] = {
@@ -64,7 +85,7 @@ def verify(paths: list[str], timeout: int = 300) -> dict[str, dict]:
                 "signer": common_name(d.get("Signer")),
                 "issuer": common_name(d.get("Issuer")),
                 "expires": d.get("Expires"),
-                "catalog": d.get("Catalog") == "Catalog",   # signed via a Windows catalog file
+                "catalog": d.get("Kind") == "Catalog",   # signed via a Windows catalog file
                 "message": d.get("Message") or "",
             }
     return out
