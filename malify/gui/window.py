@@ -565,7 +565,9 @@ class MainWindow(QMainWindow):
         self.update_all_btn = QPushButton("Update all vulnerable apps")
         self.update_all_btn.setObjectName("Primary")
         self.update_all_btn.clicked.connect(self.update_all)
-        for x in (self.update_all_btn, self.filter_combo, self.type_combo, export):
+        self.vt_all_btn = QPushButton("Check all on VirusTotal")
+        self.vt_all_btn.clicked.connect(self.vt_check_all)
+        for x in (self.update_all_btn, self.vt_all_btn, self.filter_combo, self.type_combo, export):
             head.addWidget(x)
         lay.addLayout(head)
         self.results_summary = label("", "Muted")
@@ -638,6 +640,8 @@ class MainWindow(QMainWindow):
         self.update_all_btn.setVisible(IS_WINDOWS and any(
             f.category == "vulnerability" and not f.details.get("resolved") and not f.details.get("hidden")
             and "cpe:2.3:o:" not in (f.details.get("cpe") or "") for f in self.findings))
+        self.vt_all_btn.setVisible(bool(self.cfg.vt_key()) and any(f.sha256 and "vt" not in f.details
+                                                                   for f in rows))
         total = len(self.findings)
         hidden = total - len(rows)
         by = {}
@@ -690,6 +694,20 @@ class MainWindow(QMainWindow):
         if not f:
             return
         plan = plan_for(f)
+        vt = f.details.get("vt")
+        if vt and f.category in ("malware", "heuristic", "ioc", "process"):
+            from malify.virustotal import verdict
+            level, _ = verdict(vt)
+            signed = (f.details.get("signature") or {}).get("valid")
+            if level == "malicious":
+                plan.summary = ("VirusTotal confirms this is malicious - quarantine it. If it was run, treat the PC "
+                                "as compromised and change passwords from another device.")
+            elif level == "clean" and (signed or f.category == "heuristic"):
+                plan.summary = ("VirusTotal finds nothing" + (" and the file has a valid signature" if signed else "")
+                                + ". This is very likely a false positive - Allow it to stop it being flagged.")
+            elif level == "clean":
+                plan.summary = ("No engine on VirusTotal detects this file. It's probably a false positive; Allow it "
+                                "if you recognise it.")
         e = html.escape
         t = self.t
         parts = [f"<h3 style='margin:0'>{e(f.title)}</h3>",
@@ -728,9 +746,12 @@ class MainWindow(QMainWindow):
             if kev:
                 info.append(("Exploited in the wild",
                              "; ".join(f"{k['cve']} {k.get('name') or ''}" for k in kev)))
+        if d.get("notes"):
+            info.append(("Notes", "; ".join(d["notes"])))
         parts.append("<table cellspacing='4'>" + "".join(
             f"<tr><td style='color:{t.text_muted};padding-right:12px' valign='top'>{e(k)}</td>"
             f"<td style='font-family:Consolas,monospace'>{e(str(v))}</td></tr>" for k, v in info) + "</table>")
+        parts.append(self._intel_html(f))
         if f.category == "vulnerability":
             rows = "".join(
                 f"<tr><td><a href='https://nvd.nist.gov/vuln/detail/{e((v.get('cves') or [v.get('id')])[0])}'>"
@@ -741,6 +762,7 @@ class MainWindow(QMainWindow):
                          f"<table cellspacing='6'><tr><th align='left'>CVE</th><th align='left'>CVSS</th>"
                          f"<th align='left'>Summary</th></tr>{rows}</table>")
         self.detail_text.setHtml("".join(parts))
+        self._ensure_intel(f)
 
         btns = []
         o = QDesktopServices.openUrl
@@ -767,8 +789,17 @@ class MainWindow(QMainWindow):
         if plan.browser_page:
             btns.append(self._btn(f"Open {d.get('browser')} extensions",
                                   lambda: fixes.open_browser_page(*plan.browser_page)))
-        if plan.virustotal:
-            btns.append(self._btn("Check on VirusTotal", lambda: o(QUrl(plan.virustotal))))
+        if f.sha256:
+            vt = d.get("vt")
+            if self.cfg.vt_key():
+                btns.append(self._btn("Re-check VirusTotal" if vt else "Check on VirusTotal",
+                                      lambda: self.vt_lookup([f], force=True)))
+                fp = self._file_of(f)
+                if vt and not vt.get("found") and fp and os.path.isfile(fp):
+                    btns.append(self._btn("Upload to VirusTotal", lambda: self.vt_upload(f, fp)))
+            if vt and vt.get("found") or not self.cfg.vt_key():
+                btns.append(self._btn("Open VirusTotal report" if self.cfg.vt_key() else "Check on VirusTotal",
+                                      lambda: o(QUrl(f"https://www.virustotal.com/gui/file/{f.sha256}"))))
         loc = qpath or (d.get("executable") if f.category in ("persistence", "process", "network") else None)
         if loc and os.path.isfile(loc):
             btns.append(self._btn("Open file location", lambda: open_in_folder(loc)))
@@ -779,6 +810,169 @@ class MainWindow(QMainWindow):
             btns.append(self._btn("Allow (not a threat)", lambda: self.allow_finding(f)))
         btns.append(self._btn("Hide", lambda: self.hide_finding(f)))
         self._set_actions(btns)
+
+    # ------------------------------------------------------ VirusTotal / signatures
+    @staticmethod
+    def _file_of(f: Finding) -> str | None:
+        if f.category in ("malware", "heuristic"):
+            return f.target
+        if f.category == "ioc" and f.details.get("where") == "file system":
+            return f.target
+        return f.details.get("executable")
+
+    def _intel_html(self, f: Finding) -> str:
+        from malify import signing
+        from malify.virustotal import verdict
+
+        e, t, d = html.escape, self.t, f.details
+        if not f.sha256 and not self._file_of(f):
+            return ""
+        rows = []
+        path = self._file_of(f)
+        if IS_WINDOWS and path and path.lower().endswith(signing.SIGNABLE):
+            sig = d.get("signature")
+            txt = signing.describe(sig) if sig else "Checking…"
+            col = t.ok if sig and sig.get("valid") else (t.danger if sig and sig.get("status") == "HashMismatch"
+                                                         else t.text)
+            rows.append(("Digital signature", f"<span style='color:{col}'>{e(txt)}</span>"))
+        if f.sha256:
+            vt = d.get("vt")
+            if vt:
+                level, sentence = verdict(vt)
+                col = {"malicious": t.danger, "suspicious": t.warn, "clean": t.ok}.get(level, t.text_muted)
+                extra = ""
+                if vt.get("found"):
+                    bits = []
+                    if vt.get("names"):
+                        bits.append("Known as " + ", ".join(vt["names"][:3]))
+                    if vt.get("first_seen"):
+                        bits.append("first seen " + datetime.fromtimestamp(vt["first_seen"]).strftime("%d %b %Y"))
+                    if vt.get("signature", {}).get("signers"):
+                        bits.append("signer per VT: " + str(vt["signature"]["signers"])[:80])
+                    dets = ", ".join(f"{eng}: {res}" for eng, res in vt.get("detections", [])[:6])
+                    extra = ("<br><span style='color:%s'>%s</span>" % (t.text_muted, e(" · ".join(bits)))
+                             if bits else "") + (f"<br><span style='color:{t.text_muted}'>{e(dets)}</span>"
+                                                 if dets else "")
+                rows.append(("VirusTotal", f"<b style='color:{col}'>{e(sentence)}</b>{extra}"))
+            elif d.get("vt_error"):
+                rows.append(("VirusTotal", f"<span style='color:{t.warn}'>{e(d['vt_error'])}</span>"))
+            elif self.cfg.vt_key():
+                rows.append(("VirusTotal", "Looking up…" if self.cfg.vt_auto_lookup else "Not checked yet"))
+            else:
+                rows.append(("VirusTotal", f"<span style='color:{t.text_muted}'>Add a free API key in Settings "
+                             "to see detection results here</span>"))
+        if not rows:
+            return ""
+        return ("<p style='margin-top:10px'><b>Reputation</b></p><table cellspacing='4'>" + "".join(
+            f"<tr><td style='color:{t.text_muted};padding-right:12px' valign='top'>{e(k)}</td><td>{v}</td></tr>"
+            for k, v in rows) + "</table>")
+
+    def _ensure_intel(self, f: Finding) -> None:
+        """Fetch missing signature / VirusTotal info for the selected finding in the background."""
+        from malify import signing
+        from malify.gui.workers import CallWorker
+
+        path = self._file_of(f)
+        pending = getattr(self, "_intel_pending", set())
+        self._intel_pending = pending
+        if IS_WINDOWS and path and path.lower().endswith(signing.SIGNABLE) and "signature" not in f.details \
+                and ("sig", f.id) not in pending and os.path.isfile(path):
+            pending.add(("sig", f.id))
+
+            def got_sig(ok, res, f=f, path=path):
+                pending.discard(("sig", f.id))
+                if ok and res.get(path):
+                    f.details["signature"] = res[path]
+                    self._save_last_scan()
+                    self._refresh_if_selected(f)
+            self.run_worker(CallWorker(signing.verify, [path]), got_sig)
+        if f.sha256 and self.cfg.vt_key() and self.cfg.vt_auto_lookup and "vt" not in f.details \
+                and "vt_error" not in f.details and ("vt", f.id) not in pending:
+            self.vt_lookup([f])
+
+    def _refresh_if_selected(self, f: Finding) -> None:
+        cur = self.selected_finding()
+        if cur is not None and cur.id == f.id:
+            self.show_detail()
+
+    def _apply_vt(self, f: Finding, vt: dict) -> None:
+        from malify.virustotal import verdict
+
+        f.details["vt"] = vt
+        f.details.pop("vt_error", None)
+        level, sentence = verdict(vt)
+        notes = [n for n in f.details.get("notes", []) if not n.startswith("VirusTotal")]
+        if level == "malicious" and f.rank < 3:
+            f.details.setdefault("original_severity", f.severity)
+            f.severity = "high"
+            notes.append(f"VirusTotal: {sentence} Raised to HIGH.")
+        f.details["notes"] = notes
+
+    def vt_lookup(self, findings: list[Finding], force: bool = False) -> None:
+        from malify.gui.workers import VTWorker
+
+        pending = getattr(self, "_intel_pending", set())
+        self._intel_pending = pending
+        jobs = [(f.id, f.sha256) for f in findings if f.sha256 and ("vt", f.id) not in pending]
+        if not jobs:
+            return
+        for fid, _ in jobs:
+            pending.add(("vt", fid))
+        by_id = {f.id: f for f in findings}
+        w = VTWorker(self.cfg, jobs, force=force)
+
+        def on_result(fid, vt):
+            pending.discard(("vt", fid))
+            f = by_id[fid]
+            self._apply_vt(f, vt)
+            self._save_last_scan()
+            self.populate_results_keep_selection()
+
+        def on_error(fid, msg):
+            pending.discard(("vt", fid))
+            by_id[fid].details["vt_error"] = msg
+            self._refresh_if_selected(by_id[fid])
+        w.result.connect(on_result)
+        w.error.connect(on_error)
+        w.status.connect(lambda m: self.statusBar().showMessage(m, 0 if m else 1))
+        self.run_worker(w, lambda: [pending.discard(("vt", fid)) for fid, _ in jobs])
+
+    def vt_upload(self, f: Finding, path: str) -> None:
+        from malify.gui.workers import VTWorker
+
+        if QMessageBox.question(
+                self, "Upload to VirusTotal",
+                f"Upload this file to VirusTotal?\n\n{path}\n\nUploaded files are shared with VirusTotal's "
+                "security partners and can be downloaded by premium users. Don't upload documents or files "
+                "containing personal or company data.") != QMessageBox.Yes:
+            return
+        w = VTWorker(self.cfg, [(f.id, f.sha256)], upload_path=path)
+        w.result.connect(lambda fid, vt: (self._apply_vt(f, vt), self._save_last_scan(),
+                                          self.populate_results_keep_selection()))
+        w.error.connect(lambda fid, msg: QMessageBox.warning(self, "VirusTotal", msg))
+        w.status.connect(lambda m: self.statusBar().showMessage(m, 0 if m else 1))
+        self.run_worker(w)
+
+    def vt_check_all(self) -> None:
+        todo = [f for f in self.visible_findings() if f.sha256 and "vt" not in f.details]
+        if not todo:
+            QMessageBox.information(self, "VirusTotal", "Every file in this list has already been checked.")
+            return
+        if len(todo) > 8 and QMessageBox.question(
+                self, "VirusTotal", f"Check {len(todo)} files? Free API keys allow 4 lookups a minute, so this "
+                f"takes about {len(todo) // 4 + 1} minutes (it runs in the background).") != QMessageBox.Yes:
+            return
+        self.vt_lookup(todo)
+
+    def populate_results_keep_selection(self) -> None:
+        cur = self.selected_finding()
+        self.populate_results()
+        if cur is not None:
+            for r in range(self.table.rowCount()):
+                it = self.table.item(r, 0)
+                if it and it.data(Qt.UserRole) == cur.id:
+                    self.table.selectRow(r)
+                    break
 
     # ------------------------------------------------------------- actions
     def _mark(self, f: Finding | None, action: str) -> None:
@@ -1197,6 +1391,26 @@ class MainWindow(QMainWindow):
         lay.addWidget(c)
 
         c, cl = card()
+        cl.addWidget(label("VirusTotal", "H2"))
+        cl.addWidget(label("With a free VirusTotal API key, Malify shows how many antivirus engines detect a "
+                           "flagged file when you select it. Lookups only send the file's SHA256 hash; files are "
+                           "uploaded only when you click Upload. The MALIFY_VT_API_KEY environment variable is "
+                           "used if set.", "Muted", wrap=True))
+        vrow = QHBoxLayout()
+        self.vt_key = QLineEdit(self.cfg.vt_api_key)
+        self.vt_key.setEchoMode(QLineEdit.Password)
+        self.vt_key.setPlaceholderText("Using environment variable" if os.environ.get("MALIFY_VT_API_KEY")
+                                       else "Paste your VirusTotal API key")
+        vrow.addWidget(self.vt_key, 1)
+        vrow.addWidget(self._btn("Get a free key", lambda: QDesktopServices.openUrl(
+            QUrl("https://www.virustotal.com/gui/join-us"))))
+        cl.addLayout(vrow)
+        self.vt_auto = QCheckBox("Look up a file automatically when I select it in Results")
+        self.vt_auto.setChecked(self.cfg.vt_auto_lookup)
+        cl.addWidget(self.vt_auto)
+        lay.addWidget(c)
+
+        c, cl = card()
         cl.addWidget(label("Vulnerability scanning", "H2"))
         cl.addWidget(label("An NVD API key makes Windows app checks about 10x faster. The "
                            "MALIFY_NVD_API_KEY environment variable is used if set.", "Muted", wrap=True))
@@ -1268,6 +1482,8 @@ class MainWindow(QMainWindow):
         c.watch_paths = [self.watch_list.item(i).text() for i in range(self.watch_list.count())]
         c.exclude_paths = [self.excl_list.item(i).text() for i in range(self.excl_list.count())]
         c.nvd_api_key = self.nvd_key.text().strip()
+        c.vt_api_key = self.vt_key.text().strip()
+        c.vt_auto_lookup = self.vt_auto.isChecked()
         c.use_clamav = self.set_clam.isChecked()
         c.max_file_size_mb = self.max_size.value()
         c.notify_updates = self.set_notify.isChecked()

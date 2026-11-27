@@ -101,6 +101,14 @@ class ScanWorker(QObject):
                 scanner.scan_paths(roots, progress=on_file, on_finding=emit_finding, cancel=self.cancel)
                 self.progress.emit(total, total)
                 summary.files_scanned = scanner.stats.files_scanned
+                if summary.findings and not self.cancel.is_set():
+                    from malify import signing
+                    self.phase.emit("Verifying digital signatures of flagged files")
+                    self.progress.emit(0, 0)
+                    try:
+                        signing.apply_to_findings(summary.findings)
+                    except Exception as exc:
+                        summary.errors.append(f"Signature check: {exc}")
                 self.stats.emit(summary.files_scanned, found)
 
             system = o.kind != "custom"   # custom scans only look at the chosen files
@@ -310,3 +318,55 @@ class UpdateAllWorker(QObject):
             ok, msg = winget_upgrade(plan, on_output=self.output.emit)
             results.append((name, ok, msg.splitlines()[0] if msg else ""))
         self.finished.emit(results)
+
+
+class VTWorker(QObject):
+    """Look up (or upload then look up) files on VirusTotal, one after another."""
+    result = Signal(str, object)     # finding id, summary dict
+    error = Signal(str, str)         # finding id, message
+    status = Signal(str)
+    finished = Signal()
+
+    def __init__(self, cfg: Config, jobs: list[tuple[str, str]], upload_path: str | None = None,
+                 force: bool = False):
+        super().__init__()
+        self.cfg, self.jobs, self.upload_path, self.force = cfg, jobs, upload_path, force
+        self.cancel = threading.Event()
+
+    def stop(self) -> None:
+        self.cancel.set()
+
+    def run(self) -> None:
+        from malify.virustotal import VTClient, VTError
+
+        try:
+            client = VTClient(self.cfg.vt_key(), self.cfg.cache_dir)
+        except VTError as exc:
+            for fid, _ in self.jobs:
+                self.error.emit(fid, str(exc))
+            self.finished.emit()
+            return
+        wait = lambda s: self.status.emit(f"VirusTotal rate limit - waiting {s}s (free keys: 4 lookups/min)")  # noqa: E731
+        for i, (fid, sha) in enumerate(self.jobs):
+            if self.cancel.is_set():
+                break
+            try:
+                if self.upload_path:
+                    self.status.emit("Uploading to VirusTotal…")
+                    aid = client.upload(self.upload_path, on_wait=wait)
+                    self.status.emit("Uploaded - waiting for VirusTotal to analyse it (usually 1-3 minutes)…")
+                    res = client.wait_for_analysis(aid, sha, on_status=lambda st: self.status.emit(
+                        f"VirusTotal analysis: {st}…" if isinstance(st, str) else f"waiting {st}s…"))
+                else:
+                    if len(self.jobs) > 1:
+                        self.status.emit(f"VirusTotal: checking {i + 1} of {len(self.jobs)}…")
+                    res = client.lookup(sha, use_cache=not self.force, on_wait=wait)
+                self.result.emit(fid, res)
+            except VTError as exc:
+                self.error.emit(fid, str(exc))
+                if "quota" in str(exc).lower() or "API key" in str(exc):
+                    break
+            except Exception as exc:
+                self.error.emit(fid, f"{type(exc).__name__}: {exc}")
+        self.status.emit("")
+        self.finished.emit()

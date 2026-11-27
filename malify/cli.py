@@ -93,6 +93,10 @@ def cmd_scan(args, cfg: Config) -> int:
             if scanner.stats.files_scanned % 50 == 0:
                 st.update(f"Scanning ({scanner.stats.files_scanned:,} files) {str(p)[-80:]}")
         findings = scanner.scan_paths(roots, auto_quarantine=args.quarantine, progress=progress)
+        if findings:
+            from malify import signing
+            st.update("Verifying digital signatures of flagged files...")
+            signing.apply_to_findings(findings)
         if not args.no_persistence and not args.paths:
             st.update("Checking autostart/persistence locations...")
             findings += scan_persistence(scanner)
@@ -209,6 +213,28 @@ def cmd_timeline(args, cfg: Config) -> int:
         print(f"{flag} {timeline.fmt_ts(e.ts)}  {e.kind:15} {e.item}  {e.detail}")
     print(f"\n{len(events)} events in the last {args.days} day(s)")
     return 0
+
+
+def cmd_vt(args, cfg: Config) -> int:
+    from malify.malware.hashdb import sha256_file
+    from malify.virustotal import VTClient, VTError, verdict
+
+    target = args.target
+    sha = target.lower() if len(target) == 64 and all(c in "0123456789abcdefABCDEF" for c in target) \
+        else sha256_file(target)
+    try:
+        vt = VTClient(cfg.vt_key(), cfg.cache_dir).lookup(sha, on_wait=lambda s: print(f"(rate limit, waiting {s}s)"))
+    except VTError as exc:
+        print(f"[x] {exc}", file=sys.stderr)
+        return 2
+    level, sentence = verdict(vt)
+    print(f"{sha}\n{level.upper()}: {sentence}")
+    for eng, res in vt.get("detections", []):
+        print(f"  {eng}: {res}")
+    if vt.get("signature"):
+        print("Signature (VirusTotal):", vt["signature"])
+    print(vt.get("link", ""))
+    return 1 if level == "malicious" else 0
 
 
 def cmd_watch(args, cfg: Config) -> int:
@@ -360,6 +386,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--full", action="store_true", help="search all local drives")
     add_report_args(s)
     s.set_defaults(func=cmd_ioc)
+
+    s = sub.add_parser("vt", help="look up a file or SHA256 on VirusTotal (needs vt_api_key)")
+    s.add_argument("target", help="file path or SHA256")
+    s.set_defaults(func=cmd_vt)
 
     s = sub.add_parser("timeline", help="what appeared on this PC recently")
     s.add_argument("--days", type=int, default=7)

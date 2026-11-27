@@ -34,6 +34,12 @@ It installs per-user, so no admin prompt.
 * **IOC sweep:** paste or import hashes (MD5/SHA1/SHA256), IPs, domains and file names (defanged values are fine)
   and hunt for them in files, running processes, live connections, the DNS cache and the hosts file
 * **Scheduled scans:** daily quick and/or weekly full scan via Task Scheduler, with a notification when issues are found
+* **VirusTotal built in:** add a free API key in Settings and selecting a flagged file shows how many engines
+  detect it, the threat name and when it was first seen. Unknown files can be uploaded (asks first), and there's a
+  **Check all on VirusTotal** button. Free keys allow 4 lookups/min and 500/day; results are cached for 24 hours
+* **Digital signature verification:** flagged files get an Authenticode check (who signed it, and whether the
+  signature is valid or broken). Weak heuristic hits on validly signed files are downgraded automatically;
+  hash/YARA hits never are, because malware can be signed with stolen certificates
 * **Update all vulnerable apps** in one go with winget; **Fix it (admin)** buttons for insecure Windows settings
 * **Results:** severity-sorted findings with fix advice and one-click actions: **Quarantine**, **Allow**,
   **Check on VirusTotal**, **Open file location**, **Update with winget** (asks first), **Download page**, **Windows Update**
@@ -64,7 +70,7 @@ malify vuln                   # vulnerable software, KEV first
 malify watch                  # near-real-time protection for Downloads/Desktop
 ```
 
-Other commands: `malify system` (processes, extensions, network), `malify posture`, `malify ioc iocs.txt`,
+Other commands: `malify vt <file|sha256>` (needs `malify config set vt_api_key …`), `malify system` (processes, extensions, network), `malify posture`, `malify ioc iocs.txt`,
 `malify timeline --days 7 --suspicious`, `malify persistence --all`, `malify quarantine list|restore <id>|delete <id>|purge`,
 `malify status`, `malify config show|allow <sha256>|exclude <path>`, `malify vuln --inventory`, `malify vuln --python`.
 

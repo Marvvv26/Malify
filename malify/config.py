@@ -50,6 +50,9 @@ class Config:
     use_clamav: bool = False
     # NVD API key (optional, raises rate limits). Env var MALIFY_NVD_API_KEY wins.
     nvd_api_key: str = ""
+    # VirusTotal API key (free: 4 lookups/min, 500/day). Env var MALIFY_VT_API_KEY wins.
+    vt_api_key: str = ""
+    vt_auto_lookup: bool = True      # look up a file finding's hash when you select it
     # Desktop app settings.
     theme: str = "system"            # system | light | dark
     auto_update: bool = True         # update definitions when the app starts
@@ -85,6 +88,9 @@ class Config:
 
     def nvd_key(self) -> str:
         return os.environ.get("MALIFY_NVD_API_KEY", self.nvd_api_key)
+
+    def vt_key(self) -> str:
+        return os.environ.get("MALIFY_VT_API_KEY", self.vt_api_key)
 
     def is_excluded(self, path: str | Path) -> bool:
         p = os.path.normcase(os.path.abspath(str(path)))

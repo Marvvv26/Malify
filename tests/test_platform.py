@@ -44,3 +44,20 @@ def test_schedule_command():
     from malify import schedule
     cmd = schedule.gui_command("--scheduled", "quick")
     assert "--scheduled quick" in cmd and "malify" in cmd.lower()
+
+
+def test_authenticode_on_windows(tmp_path):
+    import os
+    import sys
+
+    import pytest
+    if not sys.platform.startswith("win"):
+        pytest.skip("Windows only")
+    from malify import signing
+    explorer = os.path.expandvars(r"%SystemRoot%\explorer.exe")
+    unsigned = tmp_path / "unsigned.exe"
+    unsigned.write_bytes(b"MZ" + b"\0" * 1024)
+    res = signing.verify([explorer, str(unsigned)])
+    print(res)
+    assert res[explorer]["valid"] and "Microsoft" in res[explorer]["signer"]
+    assert res[str(unsigned)]["valid"] is False
