@@ -19,7 +19,9 @@ SIGNABLE = (".exe", ".dll", ".sys", ".msi", ".ps1", ".psm1", ".scr", ".cpl", ".o
 _SCRIPT = r"""
 $ErrorActionPreference = 'Continue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$paths = @(Get-Content -Raw -LiteralPath $env:MALIFY_SIG_LIST -Encoding UTF8 | ConvertFrom-Json)
+# PS 5.1's ConvertFrom-Json emits a JSON array as ONE object; assigning it (no @()) and
+# looping over it enumerates the items correctly on both 5.1 and 7.
+$paths = Get-Content -Raw -LiteralPath $env:MALIFY_SIG_LIST -Encoding UTF8 | ConvertFrom-Json
 $out = New-Object System.Collections.ArrayList
 foreach ($p in $paths) {
   try { $s = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction Stop } catch { continue }
