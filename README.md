@@ -76,7 +76,7 @@ Never commit real malware to this repo; GitHub's policies prohibit it, and only 
 | `ci.yml` | push / PR | Lint + tests on Windows and Linux |
 | `release.yml` | tag `v*` | Builds `malify-windows-x64.exe` and `malify-linux-x64` with PyInstaller and attaches them to a release |
 
-To ship an app release: bump `__version__` in `malify/__init__.py`, then `git tag v0.2.0 && git push --tags`.
+To ship an app release: bump `__version__` in `malify/__init__.py`, then either push a tag (`git tag v0.2.0 && git push --tags`) or go to **Actions → Release app → Run workflow** and tick **Publish**.
 
 ## Adding your own detections
 
