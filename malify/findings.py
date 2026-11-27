@@ -39,3 +39,9 @@ class Finding:
 
 def max_severity(a: str, b: str) -> str:
     return a if SEVERITY_ORDER.get(a, 0) >= SEVERITY_ORDER.get(b, 0) else b
+
+
+def finding_from_dict(d: dict) -> Finding:
+    known = {k: d[k] for k in ("category", "severity", "title", "target", "detection", "details", "sha256",
+                                "id", "timestamp", "host", "os") if k in d}
+    return Finding(**known)

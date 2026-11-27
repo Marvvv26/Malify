@@ -16,7 +16,26 @@ published as a GitHub release. The app downloads and verifies them with `malify 
 | **Extras** | Autostart/persistence audit (Run keys, services, scheduled tasks, WMI subscriptions, IFEO, Winlogon, cron, systemd, ld.so.preload), quarantine with restore, near-real-time folder watching | "Fixed in" versions, per-app CVE lists |
 | **Output** | Console table · JSON · HTML · JSONL for **Microsoft Sentinel** | same |
 
-## Quick start
+## Desktop app (Windows)
+
+Download **`Malify-Setup-x.y.z.exe`** from the [latest release](https://github.com/Marvvv26/Malify/releases/latest) and run it.
+It installs per-user, so no admin prompt.
+
+* **Dashboard:** protection status, definitions version, last scan, real-time protection switch
+* **Scan:** Quick / Full / Custom, choosing malware, startup items and vulnerable software, with live progress and cancel
+* **Results:** severity-sorted findings with fix advice and one-click actions: **Quarantine**, **Allow**,
+  **Check on VirusTotal**, **Open file location**, **Update with winget** (asks first), **Download page**, **Windows Update**
+* **Quarantine:** restore or delete quarantined files
+* **Settings:** theme (follows Windows light/dark by default), auto-update, watched folders, exclusions, NVD API key
+* Tray icon. Closing the window keeps real-time protection running.
+
+The installer optionally starts Malify with Windows and adds `malify-cli` to PATH.
+
+> Unsigned builds trigger SmartScreen ("Windows protected your PC" → More info → Run anyway) until the app is code-signed.
+
+Run from source instead: `pip install ".[gui]"` then `malify-gui` (or `python -m malify.gui`).
+
+## Command line quick start
 
 ```bash
 git clone https://github.com/Marvvv26/Malify && cd Malify
@@ -57,7 +76,7 @@ Never commit real malware to this repo; GitHub's policies prohibit it, and only 
 | `ci.yml` | push / PR | Lint + tests on Windows and Linux |
 | `release.yml` | tag `v*` | Builds `malify-windows-x64.exe` and `malify-linux-x64` with PyInstaller and attaches them to a release |
 
-To ship an app release: `git tag v0.1.0 && git push --tags`.
+To ship an app release: bump `__version__` in `malify/__init__.py`, then `git tag v0.2.0 && git push --tags`.
 
 ## Adding your own detections
 

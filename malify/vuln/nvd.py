@@ -199,12 +199,14 @@ class NVDClient:
 
 
 def lookup(items: list[Software], definitions_dir, cache_dir, api_key: str = "",
-           progress=None, errors: list[str] | None = None) -> dict[str, tuple[str, list[dict]]]:
+           progress=None, errors: list[str] | None = None, cancel=None) -> dict[str, tuple[str, list[dict]]]:
     """Return {software.key(): (cpe, [cve...])} for mapped items."""
     cpe_map = load_cpe_map(definitions_dir)
     client = NVDClient(cache_dir, api_key)
     out: dict[str, tuple[str, list[dict]]] = {}
     for sw in items:
+        if cancel is not None and cancel.is_set():
+            break
         cpe = to_cpe(sw, cpe_map)
         if not cpe:
             continue

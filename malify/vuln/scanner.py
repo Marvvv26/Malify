@@ -51,7 +51,7 @@ def _build_finding(sw: inv.Software, vulns: list[dict], kev: KEV, source: str, c
 
 
 def scan(cfg: Config, include_python: bool = False, items: list[inv.Software] | None = None,
-         progress=None, offline: bool = False) -> tuple[list[Finding], list[inv.Software], list[str]]:
+         progress=None, offline: bool = False, cancel=None) -> tuple[list[Finding], list[inv.Software], list[str]]:
     """Returns (findings, inventory, errors). Errors mean the lookup was incomplete."""
     items = items if items is not None else inv.collect(include_python=include_python)
     kev = KEV(cfg.definitions_dir, allow_download=not offline)
@@ -72,7 +72,7 @@ def scan(cfg: Config, include_python: bool = False, items: list[inv.Software] | 
 
     nvd_items = [s for s in items if s.source in ("windows-registry", "os")]
     if nvd_items:
-        results = nvd.lookup(nvd_items, cfg.definitions_dir, cfg.cache_dir, cfg.nvd_key(), progress, errors)
+        results = nvd.lookup(nvd_items, cfg.definitions_dir, cfg.cache_dir, cfg.nvd_key(), progress, errors, cancel)
         by_key = {s.key(): s for s in nvd_items}
         for key, (cpe, vulns) in results.items():
             if vulns:

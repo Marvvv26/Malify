@@ -50,6 +50,11 @@ class Config:
     use_clamav: bool = False
     # NVD API key (optional, raises rate limits). Env var MALIFY_NVD_API_KEY wins.
     nvd_api_key: str = ""
+    # Desktop app settings.
+    theme: str = "system"            # system | light | dark
+    auto_update: bool = True         # update definitions when the app starts
+    realtime_protection: bool = False
+    show_low_severity: bool = False  # show low/informational findings in the results list
 
     @property
     def data_dir(self) -> Path:

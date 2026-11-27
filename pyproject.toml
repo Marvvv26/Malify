@@ -18,8 +18,14 @@ dependencies = [
   "cvss>=3.1",
 ]
 
+[project.optional-dependencies]
+gui = ["PySide6>=6.6"]
+
 [project.scripts]
 malify = "malify.cli:main"
+
+[project.gui-scripts]
+malify-gui = "malify.gui.window:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "malify.__version__" }
@@ -28,7 +34,7 @@ version = { attr = "malify.__version__" }
 include = ["malify*"]
 
 [tool.setuptools.package-data]
-malify = ["rules/*.yar", "data/*.json"]
+malify = ["rules/*.yar", "data/*.json", "gui/assets/*"]
 
 [tool.ruff]
 line-length = 120

@@ -1,40 +1,250 @@
 {
-  "_comment": "Maps installed Windows software (DisplayName regex) to an NVD CPE vendor/product. 'version_from': 'name' extracts the version from DisplayName with 'version_regex'. A newer copy is delivered with definitions updates (definitions/cpe_map.json overrides this file).",
+  "_comment": "Maps installed Windows software (DisplayName regex) to an NVD CPE vendor/product. 'version_from': 'name' extracts the version from DisplayName with 'version_regex'. A newer copy is delivered with definitions updates (definitions/cpe_map.json overrides this file). 'winget' is the winget package id used by the Update button ({major}/{minor} are filled from the installed version); 'homepage' is the vendor download page.",
   "entries": [
-    {"match": "^Google Chrome$", "vendor": "google", "product": "chrome"},
-    {"match": "^Mozilla Firefox(?! ESR)", "vendor": "mozilla", "product": "firefox"},
-    {"match": "^Mozilla Firefox ESR", "vendor": "mozilla", "product": "firefox_esr"},
-    {"match": "^Mozilla Thunderbird", "vendor": "mozilla", "product": "thunderbird"},
-    {"match": "^Microsoft Edge$", "vendor": "microsoft", "product": "edge_chromium"},
-    {"match": "^Brave$", "vendor": "brave", "product": "brave"},
-    {"match": "^7-Zip ", "vendor": "7-zip", "product": "7-zip"},
-    {"match": "^WinRAR", "vendor": "rarlab", "product": "winrar"},
-    {"match": "^Notepad\\+\\+", "vendor": "notepad-plus-plus", "product": "notepad\\+\\+"},
-    {"match": "^VLC media player", "vendor": "videolan", "product": "vlc_media_player"},
-    {"match": "^PuTTY release", "vendor": "putty", "product": "putty", "version_regex": "^(\\d+\\.\\d+)"},
-    {"match": "^WinSCP", "vendor": "winscp", "product": "winscp"},
-    {"match": "^FileZilla", "vendor": "filezilla-project", "product": "filezilla_client"},
-    {"match": "^Wireshark", "vendor": "wireshark", "product": "wireshark"},
-    {"match": "^Git$|^Git version", "vendor": "git-scm", "product": "git"},
-    {"match": "^Python \\d+\\.\\d+\\.\\d+", "vendor": "python", "product": "python", "version_from": "name", "version_regex": "Python (\\d+\\.\\d+\\.\\d+)"},
-    {"match": "^Node\\.js", "vendor": "nodejs", "product": "node.js"},
-    {"match": "^Microsoft Visual Studio Code", "vendor": "microsoft", "product": "visual_studio_code"},
-    {"match": "^PowerShell 7", "vendor": "microsoft", "product": "powershell"},
-    {"match": "^Docker Desktop", "vendor": "docker", "product": "desktop"},
-    {"match": "^Oracle VirtualBox|^Oracle VM VirtualBox", "vendor": "oracle", "product": "vm_virtualbox"},
-    {"match": "^VMware Workstation", "vendor": "vmware", "product": "workstation"},
-    {"match": "^TeamViewer", "vendor": "teamviewer", "product": "teamviewer"},
-    {"match": "^AnyDesk", "vendor": "anydesk", "product": "anydesk"},
-    {"match": "^Zoom( Workplace)?", "vendor": "zoom", "product": "meetings", "version_regex": "^(\\d+\\.\\d+\\.\\d+)"},
-    {"match": "^Slack", "vendor": "slack", "product": "slack"},
-    {"match": "^KeePass Password Safe", "vendor": "keepass", "product": "keepass"},
-    {"match": "^LibreOffice", "vendor": "libreoffice", "product": "libreoffice"},
-    {"match": "^Adobe Acrobat( Reader)?( DC)?( \\(64-bit\\))?$", "vendor": "adobe", "product": "acrobat_reader_dc"},
-    {"match": "^Foxit PDF Reader", "vendor": "foxit", "product": "pdf_reader"},
-    {"match": "^OpenVPN \\d", "vendor": "openvpn", "product": "openvpn", "version_from": "name", "version_regex": "OpenVPN (\\d+\\.\\d+\\.\\d+)"},
-    {"match": "^iTunes$", "vendor": "apple", "product": "itunes"},
-    {"match": "^OBS Studio", "vendor": "obsproject", "product": "obs_studio"},
-    {"match": "^Audacity", "vendor": "audacityteam", "product": "audacity"}
+    {
+      "match": "^Google Chrome$",
+      "vendor": "google",
+      "product": "chrome",
+      "winget": "Google.Chrome",
+      "homepage": "https://www.google.com/chrome/"
+    },
+    {
+      "match": "^Mozilla Firefox(?! ESR)",
+      "vendor": "mozilla",
+      "product": "firefox",
+      "winget": "Mozilla.Firefox",
+      "homepage": "https://www.mozilla.org/firefox/"
+    },
+    {
+      "match": "^Mozilla Firefox ESR",
+      "vendor": "mozilla",
+      "product": "firefox_esr",
+      "winget": "Mozilla.Firefox.ESR",
+      "homepage": "https://www.mozilla.org/firefox/enterprise/"
+    },
+    {
+      "match": "^Mozilla Thunderbird",
+      "vendor": "mozilla",
+      "product": "thunderbird",
+      "winget": "Mozilla.Thunderbird",
+      "homepage": "https://www.thunderbird.net/"
+    },
+    {
+      "match": "^Microsoft Edge$",
+      "vendor": "microsoft",
+      "product": "edge_chromium",
+      "winget": "Microsoft.Edge",
+      "homepage": "https://www.microsoft.com/edge"
+    },
+    {
+      "match": "^Brave$",
+      "vendor": "brave",
+      "product": "brave",
+      "winget": "Brave.Brave",
+      "homepage": "https://brave.com/download/"
+    },
+    {
+      "match": "^7-Zip ",
+      "vendor": "7-zip",
+      "product": "7-zip",
+      "winget": "7zip.7zip",
+      "homepage": "https://www.7-zip.org/"
+    },
+    {
+      "match": "^WinRAR",
+      "vendor": "rarlab",
+      "product": "winrar",
+      "winget": "RARLab.WinRAR",
+      "homepage": "https://www.win-rar.com/download.html"
+    },
+    {
+      "match": "^Notepad\\+\\+",
+      "vendor": "notepad-plus-plus",
+      "product": "notepad\\+\\+",
+      "winget": "Notepad++.Notepad++",
+      "homepage": "https://notepad-plus-plus.org/downloads/"
+    },
+    {
+      "match": "^VLC media player",
+      "vendor": "videolan",
+      "product": "vlc_media_player",
+      "winget": "VideoLAN.VLC",
+      "homepage": "https://www.videolan.org/vlc/"
+    },
+    {
+      "match": "^PuTTY release",
+      "vendor": "putty",
+      "product": "putty",
+      "version_regex": "^(\\d+\\.\\d+)",
+      "winget": "PuTTY.PuTTY",
+      "homepage": "https://www.chiark.greenend.org.uk/~sgtatham/putty/latest.html"
+    },
+    {
+      "match": "^WinSCP",
+      "vendor": "winscp",
+      "product": "winscp",
+      "winget": "WinSCP.WinSCP",
+      "homepage": "https://winscp.net/eng/download.php"
+    },
+    {
+      "match": "^FileZilla",
+      "vendor": "filezilla-project",
+      "product": "filezilla_client",
+      "winget": "TimKosse.FileZilla.Client",
+      "homepage": "https://filezilla-project.org/download.php?type=client"
+    },
+    {
+      "match": "^Wireshark",
+      "vendor": "wireshark",
+      "product": "wireshark",
+      "winget": "WiresharkFoundation.Wireshark",
+      "homepage": "https://www.wireshark.org/download.html"
+    },
+    {
+      "match": "^Git$|^Git version",
+      "vendor": "git-scm",
+      "product": "git",
+      "winget": "Git.Git",
+      "homepage": "https://git-scm.com/download/win"
+    },
+    {
+      "match": "^Python \\d+\\.\\d+\\.\\d+",
+      "vendor": "python",
+      "product": "python",
+      "version_from": "name",
+      "version_regex": "Python (\\d+\\.\\d+\\.\\d+)",
+      "winget": "Python.Python.{major}.{minor}",
+      "homepage": "https://www.python.org/downloads/windows/"
+    },
+    {
+      "match": "^Node\\.js",
+      "vendor": "nodejs",
+      "product": "node.js",
+      "winget": "OpenJS.NodeJS",
+      "homepage": "https://nodejs.org/"
+    },
+    {
+      "match": "^Microsoft Visual Studio Code",
+      "vendor": "microsoft",
+      "product": "visual_studio_code",
+      "winget": "Microsoft.VisualStudioCode",
+      "homepage": "https://code.visualstudio.com/"
+    },
+    {
+      "match": "^PowerShell 7",
+      "vendor": "microsoft",
+      "product": "powershell",
+      "winget": "Microsoft.PowerShell",
+      "homepage": "https://github.com/PowerShell/PowerShell/releases"
+    },
+    {
+      "match": "^Docker Desktop",
+      "vendor": "docker",
+      "product": "desktop",
+      "winget": "Docker.DockerDesktop",
+      "homepage": "https://www.docker.com/products/docker-desktop/"
+    },
+    {
+      "match": "^Oracle VirtualBox|^Oracle VM VirtualBox",
+      "vendor": "oracle",
+      "product": "vm_virtualbox",
+      "winget": "Oracle.VirtualBox",
+      "homepage": "https://www.virtualbox.org/wiki/Downloads"
+    },
+    {
+      "match": "^VMware Workstation",
+      "vendor": "vmware",
+      "product": "workstation",
+      "winget": "VMware.WorkstationPro",
+      "homepage": "https://www.vmware.com/products/desktop-hypervisor/workstation-and-fusion"
+    },
+    {
+      "match": "^TeamViewer",
+      "vendor": "teamviewer",
+      "product": "teamviewer",
+      "winget": "TeamViewer.TeamViewer",
+      "homepage": "https://www.teamviewer.com/en/download/"
+    },
+    {
+      "match": "^AnyDesk",
+      "vendor": "anydesk",
+      "product": "anydesk",
+      "winget": "AnyDeskSoftwareGmbH.AnyDesk",
+      "homepage": "https://anydesk.com/en/downloads"
+    },
+    {
+      "match": "^Zoom( Workplace)?",
+      "vendor": "zoom",
+      "product": "meetings",
+      "version_regex": "^(\\d+\\.\\d+\\.\\d+)",
+      "winget": "Zoom.Zoom",
+      "homepage": "https://zoom.us/download"
+    },
+    {
+      "match": "^Slack",
+      "vendor": "slack",
+      "product": "slack",
+      "winget": "SlackTechnologies.Slack",
+      "homepage": "https://slack.com/downloads/windows"
+    },
+    {
+      "match": "^KeePass Password Safe",
+      "vendor": "keepass",
+      "product": "keepass",
+      "winget": "DominikReichl.KeePass",
+      "homepage": "https://keepass.info/download.html"
+    },
+    {
+      "match": "^LibreOffice",
+      "vendor": "libreoffice",
+      "product": "libreoffice",
+      "winget": "TheDocumentFoundation.LibreOffice",
+      "homepage": "https://www.libreoffice.org/download/"
+    },
+    {
+      "match": "^Adobe Acrobat( Reader)?( DC)?( \\(64-bit\\))?$",
+      "vendor": "adobe",
+      "product": "acrobat_reader_dc",
+      "winget": "Adobe.Acrobat.Reader.64-bit",
+      "homepage": "https://get.adobe.com/reader/"
+    },
+    {
+      "match": "^Foxit PDF Reader",
+      "vendor": "foxit",
+      "product": "pdf_reader",
+      "winget": "Foxit.FoxitReader",
+      "homepage": "https://www.foxit.com/pdf-reader/"
+    },
+    {
+      "match": "^OpenVPN \\d",
+      "vendor": "openvpn",
+      "product": "openvpn",
+      "version_from": "name",
+      "version_regex": "OpenVPN (\\d+\\.\\d+\\.\\d+)",
+      "winget": "OpenVPNTechnologies.OpenVPN",
+      "homepage": "https://openvpn.net/community-downloads/"
+    },
+    {
+      "match": "^iTunes$",
+      "vendor": "apple",
+      "product": "itunes",
+      "winget": "Apple.iTunes",
+      "homepage": "https://www.apple.com/itunes/"
+    },
+    {
+      "match": "^OBS Studio",
+      "vendor": "obsproject",
+      "product": "obs_studio",
+      "winget": "OBSProject.OBSStudio",
+      "homepage": "https://obsproject.com/download"
+    },
+    {
+      "match": "^Audacity",
+      "vendor": "audacityteam",
+      "product": "audacity",
+      "winget": "Audacity.Audacity",
+      "homepage": "https://www.audacityteam.org/download/"
+    }
   ],
   "windows_os": {
     "_comment": "Windows client/server CPE product by build number (10.0.<build>.<ubr>).",

@@ -305,6 +305,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("status", help="show engine and definitions status")
     s.set_defaults(func=cmd_status)
 
+    s = sub.add_parser("gui", help="open the Malify desktop app")
+    s.set_defaults(func=lambda args, cfg: __import__("malify.gui.window", fromlist=["main"]).main(["malify"]))
+
     s = sub.add_parser("config", help="show/edit configuration")
     s.add_argument("action", choices=["show", "init", "set", "allow", "exclude"],
                    help="set KEY VALUE | allow SHA256 | exclude PATH")
