@@ -1,0 +1,6 @@
+yara-python>=4.5
+requests>=2.31
+rich>=13.7
+watchdog>=4.0
+cryptography>=42
+cvss>=3.1

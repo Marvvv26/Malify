@@ -1,0 +1,2 @@
+[console_scripts]
+malify = malify.cli:main

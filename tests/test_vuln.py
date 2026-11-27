@@ -56,3 +56,31 @@ def test_kev_escalates_to_critical(tmp_path):
     assert f.details["kev"][0]["cve"] == "CVE-2024-0002"
     assert f.details["vulnerabilities"][0]["id"] == "CVE-2024-0002"  # KEV sorted first
     assert f.details["fixed_in"] == ["24.07", "24.09"]
+
+
+def _cve(*matches):
+    return {"configurations": [{"nodes": [{"cpeMatch": list(matches)}]}]}
+
+
+def test_nvd_ignores_running_on_platform():
+    # CVE-2021-43803 style: Next.js is vulnerable, Node.js is only the platform.
+    cve = _cve({"vulnerable": True, "criteria": "cpe:2.3:a:vercel:next.js:*:*:*:*:*:*:*:*",
+                "versionEndExcluding": "11.1.3"},
+               {"vulnerable": False, "criteria": "cpe:2.3:a:nodejs:node.js:*:*:*:*:*:*:*:*"})
+    assert not nvd.version_affected(cve, "a", "nodejs:node.js", "26.13.1")
+
+
+def test_nvd_version_ranges():
+    cve = _cve({"vulnerable": True, "criteria": "cpe:2.3:a:google:chrome:*:*:*:*:*:*:*:*",
+                "versionEndExcluding": "158.0.8127.50"})
+    assert nvd.version_affected(cve, "a", "google:chrome", "158.0.8127.37")
+    assert not nvd.version_affected(cve, "a", "google:chrome", "158.0.8127.50")
+    assert not nvd.version_affected(cve, "a", "google:chrome", "159.0.1.0")
+    rng = _cve({"vulnerable": True, "criteria": "cpe:2.3:a:oracle:vm_virtualbox:*:*:*:*:*:*:*:*",
+                "versionStartIncluding": "7.2.0", "versionEndIncluding": "7.2.4"})
+    assert nvd.version_affected(rng, "a", "oracle:vm_virtualbox", "7.2.4")
+    assert not nvd.version_affected(rng, "a", "oracle:vm_virtualbox", "7.1.9")
+    exact = _cve({"vulnerable": True, "criteria": "cpe:2.3:a:python:python:3.12.10:*:*:*:*:*:*:*"})
+    assert nvd.version_affected(exact, "a", "python:python", "3.12.10")
+    assert not nvd.version_affected(exact, "a", "python:python", "3.12.11")
+    assert nvd._vcmp("7.2", "7.2.0") == 0 and nvd._vcmp("10.0.22631.4460", "10.0.22631.4317") > 0

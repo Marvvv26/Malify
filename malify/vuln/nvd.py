@@ -74,14 +74,63 @@ def _cvss(cve: dict) -> tuple[float | None, str, str]:
     return None, "", ""
 
 
-def _fixed_versions(cve: dict, vendor_product: str) -> list[str]:
-    fixed = set()
+def _vkey(v: str) -> tuple:
+    """Version sort key: numeric parts compare as numbers, text parts as text."""
+    parts = re.findall(r"\d+|[A-Za-z]+", v.replace("\\", ""))
+    return tuple((0, int(p), "") if p.isdigit() else (1, 0, p.lower()) for p in parts)
+
+
+def _vcmp(a: str, b: str) -> int:
+    ka, kb = _vkey(a), _vkey(b)
+    # Pad with zeros so 7.2 == 7.2.0
+    n = max(len(ka), len(kb))
+    ka += ((0, 0, ""),) * (n - len(ka))
+    kb += ((0, 0, ""),) * (n - len(kb))
+    return (ka > kb) - (ka < kb)
+
+
+def _iter_matches(cve: dict):
     for conf in cve.get("configurations", []):
         for node in conf.get("nodes", []):
-            for m in node.get("cpeMatch", []):
-                if vendor_product in m.get("criteria", "") and m.get("versionEndExcluding"):
-                    fixed.add(m["versionEndExcluding"])
-    return sorted(fixed)
+            yield from node.get("cpeMatch", [])
+
+
+def version_affected(cve: dict, part: str, vendor_product: str, version: str) -> bool:
+    """True only if the CVE marks THIS product as vulnerable (not merely a 'running on'
+    platform) and ``version`` falls inside an affected range or matches exactly."""
+    prefix = f"cpe:2.3:{part}:{vendor_product}:"
+    for m in _iter_matches(cve):
+        crit = m.get("criteria", "")
+        if not m.get("vulnerable") or not crit.startswith(prefix):
+            continue
+        cpe_ver = crit[len(prefix):].split(":")[0].replace("\\", "")
+        bounds = {k: m[k] for k in ("versionStartIncluding", "versionStartExcluding",
+                                    "versionEndIncluding", "versionEndExcluding") if m.get(k)}
+        if cpe_ver not in ("*", "-", ""):
+            if not bounds and _vcmp(version, cpe_ver) == 0:
+                return True
+            if not bounds:
+                continue
+        if not bounds and cpe_ver in ("*", ""):
+            return True  # NVD says every version is affected
+        if "versionStartIncluding" in bounds and _vcmp(version, bounds["versionStartIncluding"]) < 0:
+            continue
+        if "versionStartExcluding" in bounds and _vcmp(version, bounds["versionStartExcluding"]) <= 0:
+            continue
+        if "versionEndIncluding" in bounds and _vcmp(version, bounds["versionEndIncluding"]) > 0:
+            continue
+        if "versionEndExcluding" in bounds and _vcmp(version, bounds["versionEndExcluding"]) >= 0:
+            continue
+        if bounds:
+            return True
+    return False
+
+
+def _fixed_versions(cve: dict, part: str, vendor_product: str) -> list[str]:
+    prefix = f"cpe:2.3:{part}:{vendor_product}:"
+    return sorted({m["versionEndExcluding"] for m in _iter_matches(cve)
+                   if m.get("vulnerable") and m.get("criteria", "").startswith(prefix)
+                   and m.get("versionEndExcluding")}, key=_vkey)
 
 
 class NVDClient:
@@ -111,18 +160,25 @@ class NVDClient:
         return {}
 
     def cves_for_cpe(self, cpe: str) -> list[dict]:
-        cached = self.cache.get(cpe)
+        cache_key = "v2:" + cpe  # v2: results are filtered to vulnerable + in-range only
+        cached = self.cache.get(cache_key)
         if cached is not None:
             return cached
+        fields = cpe.split(":")
+        part, vendor_product = fields[2], ":".join(fields[3:5])
+        version = fields[5].replace("\\", "")
         results: list[dict] = []
         start = 0
         while True:
             data = self._get({"virtualMatchString": cpe, "startIndex": start,
                               "resultsPerPage": 2000})
             vulns = data.get("vulnerabilities", [])
-            vendor_product = ":".join(cpe.split(":")[3:5])
             for v in vulns:
                 cve = v.get("cve", {})
+                # virtualMatchString also returns CVEs where our product is only the
+                # platform something else runs on (e.g. Next.js "on" Node.js). Drop those.
+                if not version_affected(cve, part, vendor_product, version):
+                    continue
                 score, sev, vector = _cvss(cve)
                 desc = next((d["value"] for d in cve.get("descriptions", []) if d.get("lang") == "en"), "")
                 results.append({
@@ -132,13 +188,13 @@ class NVDClient:
                     "vector": vector,
                     "published": cve.get("published", "")[:10],
                     "summary": desc[:300],
-                    "fixed_in": _fixed_versions(cve, vendor_product),
+                    "fixed_in": _fixed_versions(cve, part, vendor_product),
                 })
             total = data.get("totalResults", 0)
             start += len(vulns)
             if not vulns or start >= total:
                 break
-        self.cache.set(cpe, results)
+        self.cache.set(cache_key, results)
         return results
 
 
