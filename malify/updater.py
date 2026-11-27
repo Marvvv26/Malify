@@ -4,7 +4,7 @@ Layout of the release (fixed tag, e.g. ``definitions``)::
 
     manifest.json       {"version": "...", "generated": "...", "files": [{name, sha256, size, extract}]}
     manifest.json.sig   base64 Ed25519 signature of manifest.json (optional but recommended)
-    hashes.bin.gz, families.tsv.gz, yara.zip, kev.json.gz, cpe_map.json
+    hashes.bin.gz, families.tsv.gz, yara.pack (encoded rules), kev.json.gz, cpe_map.json
 """
 
 from __future__ import annotations
@@ -134,7 +134,10 @@ def update(cfg: Config, force: bool = False, log=print) -> dict:
             print("[!] No definitions_public_key configured - skipping signature check", file=sys.stderr)
 
         current = local_manifest(cfg)
-        if current and current.get("version") == manifest.get("version") and not force:
+        # Older builds stored rules as plain .yar files, which other AV products flag;
+        # always reinstall to replace them with the encoded pack.
+        legacy_plaintext = (cfg.definitions_dir / "yara").exists()
+        if current and current.get("version") == manifest.get("version") and not force and not legacy_plaintext:
             log(f"[=] Definitions already up to date ({manifest.get('version')})")
             return manifest
 

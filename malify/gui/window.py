@@ -1062,7 +1062,8 @@ class MainWindow(QMainWindow):
     def update_definitions(self, silent: bool) -> None:
         from malify.updater import local_manifest
 
-        if silent:
+        legacy = (self.cfg.definitions_dir / "yara").exists()  # plain-text rules from <= 0.2.0
+        if silent and not legacy:
             m = local_manifest(self.cfg)
             if m and m.get("generated"):
                 try:

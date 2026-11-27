@@ -2,11 +2,25 @@
 # a different name because Windows file names are case-insensitive)
 # into ONE folder (dist/Malify) that shares a single copy of Python, Qt and YARA.
 #   pyinstaller --noconfirm installer/malify.spec
+import os
+import sys
+
 from PyInstaller.utils.hooks import collect_all
 
 ROOT = SPECPATH + "/.."
+sys.path.insert(0, ROOT)
+from malify.malware import rulepack  # noqa: E402
+
+# Ship the built-in YARA rules ONLY as an encoded pack: plain-text rules contain malware
+# strings that make Defender quarantine the app.
+os.makedirs(workpath, exist_ok=True)
+builtin_pack = os.path.join(workpath, "builtin.pack")
+with open(ROOT + "/malify/rules/builtin.yar", encoding="utf-8") as fh:
+    with open(builtin_pack, "wb") as out:
+        out.write(rulepack.encode_rules({"builtin.yar": fh.read()}))
+
 datas = [
-    (ROOT + "/malify/rules", "malify/rules"),
+    (builtin_pack, "malify/rules"),
     (ROOT + "/malify/data", "malify/data"),
     (ROOT + "/malify/gui/assets", "malify/gui/assets"),
 ]

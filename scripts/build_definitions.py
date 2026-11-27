@@ -7,7 +7,7 @@ Sources:
   * CISA KEV catalogue         - known exploited vulnerabilities
   * malify/data/cpe_map.json  - software -> CPE mapping (from this repo)
 
-Output (in --out): hashes.bin.gz, families.tsv.gz, yara.zip, kev.json.gz, cpe_map.json,
+Output (in --out): hashes.bin.gz, families.tsv.gz, yara.pack (encoded rules), kev.json.gz, cpe_map.json,
 manifest.json and, if MALIFY_SIGNING_KEY is set, manifest.json.sig.
 
 Env:
@@ -26,7 +26,6 @@ import io
 import json
 import os
 import sys
-import tempfile
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,6 +34,7 @@ import requests
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from malify.malware import rulepack  # noqa: E402
 from malify.malware.hashdb import build_hashdb  # noqa: E402
 
 # abuse.ch retired the keyless bazaar.abuse.ch/export/* URLs (HTTP 410) in Oct 2026.
@@ -190,20 +190,17 @@ def build_yara(out: Path, extra_rules: Path | None) -> int:
         for p in extra_rules.rglob("*.yar*"):
             rules[f"custom/{p.name}"] = p.read_bytes()
 
-    # Validate: only ship files that compile with the current yara-python.
-    good = {}
-    with tempfile.TemporaryDirectory() as tmp:
-        for name, data in rules.items():
-            p = Path(tmp) / Path(name).name
-            p.write_bytes(data)
-            try:
-                yara.compile(filepath=str(p))
-                good[name] = data
-            except yara.Error as exc:
-                print(f"! dropping {name}: {exc}", file=sys.stderr)
-    with zipfile.ZipFile(out / "yara.zip", "w", zipfile.ZIP_DEFLATED) as zf:
-        for name, data in good.items():
-            zf.writestr(name, data)
+    # Validate: only ship sources that compile with the current yara-python. Rules are
+    # shipped as an encoded pack (never plain .yar) so Defender & co. don't flag them.
+    good: dict[str, str] = {}
+    for name, data in rules.items():
+        src = data.decode("utf-8", errors="replace")
+        try:
+            yara.compile(source=src)
+            good[name] = src
+        except yara.Error as exc:
+            print(f"! dropping {name}: {exc}", file=sys.stderr)
+    (out / "yara.pack").write_bytes(rulepack.encode_rules(good))
     return len(good)
 
 
@@ -225,7 +222,7 @@ def sha256(p: Path) -> str:
 def write_manifest(out: Path, stats: dict) -> None:
     files = []
     for name, extract in (("hashes.bin.gz", "gunzip"), ("families.tsv.gz", "gunzip"),
-                          ("yara.zip", "unzip"), ("kev.json.gz", "gunzip"), ("cpe_map.json", "copy")):
+                          ("yara.pack", "copy"), ("kev.json.gz", "gunzip"), ("cpe_map.json", "copy")):
         p = out / name
         files.append({"name": name, "sha256": sha256(p), "size": p.stat().st_size, "extract": extract})
     now = datetime.now(timezone.utc)
