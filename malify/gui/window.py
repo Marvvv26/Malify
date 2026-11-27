@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import html
-import json
 import os
 import subprocess
 import sys
@@ -11,7 +10,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QThread, QTimer, QUrl
+from PySide6.QtCore import QSize, Qt, QThread, QTime, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -43,71 +42,31 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTextBrowser,
+    QTimeEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from malify import __version__
+from malify import __version__, fixes, history
+from malify import score as score_mod
 from malify.config import IS_WINDOWS, Config, save_config
-from malify.findings import SEVERITY_ORDER, Finding, finding_from_dict
+from malify.findings import Finding
 from malify.fixes import FixPlan, plan_for, winget_available
 from malify.gui import theme as th
+from malify.gui.charts import HistoryChart, ScoreRing
+from malify.gui.tools import IOCPage, NetworkPage, TimelinePage
+from malify.gui.ui import card, fmt_time, label, open_in_folder, page
 from malify.gui.workers import FixWorker, ScanOptions, ScanSummary, ScanWorker, UpdateWorker, WatchWorker
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 CATEGORY_LABEL = {"malware": "Malware", "heuristic": "Suspicious file", "persistence": "Startup item",
+                  "process": "Running process", "extension": "Browser extension", "network": "Network",
+                  "posture": "Security setting", "ioc": "IOC match",
                   "vulnerability": "Vulnerable app"}
 
 
 def app_icon() -> QIcon:
     return QIcon(str(ASSETS / ("malify.ico" if IS_WINDOWS else "malify.png")))
-
-
-def card() -> tuple[QFrame, QVBoxLayout]:
-    f = QFrame()
-    f.setObjectName("Card")
-    lay = QVBoxLayout(f)
-    lay.setContentsMargins(20, 18, 20, 18)
-    lay.setSpacing(8)
-    return f, lay
-
-
-def label(text: str = "", name: str | None = None, wrap: bool = False) -> QLabel:
-    lb = QLabel(text)
-    if name:
-        lb.setObjectName(name)
-    lb.setWordWrap(wrap)
-    return lb
-
-
-def page() -> tuple[QWidget, QVBoxLayout]:
-    w = QWidget()
-    w.setObjectName("Page")
-    lay = QVBoxLayout(w)
-    lay.setContentsMargins(32, 28, 32, 28)
-    lay.setSpacing(16)
-    return w, lay
-
-
-def fmt_time(ts: float | None) -> str:
-    if not ts:
-        return "Never"
-    d = datetime.fromtimestamp(ts)
-    delta = time.time() - ts
-    if delta < 60:
-        return "Just now"
-    if delta < 3600:
-        return f"{int(delta // 60)} min ago"
-    if d.date() == datetime.now().date():
-        return f"Today {d:%H:%M}"
-    return f"{d:%d %b %Y %H:%M}"
-
-
-def open_in_folder(path: str) -> None:
-    if IS_WINDOWS and os.path.exists(path):
-        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
-    else:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
 
 
 class MainWindow(QMainWindow):
@@ -139,8 +98,9 @@ class MainWindow(QMainWindow):
 
         self.pages = {}
         for key, builder in (("dashboard", self._build_dashboard), ("scan", self._build_scan),
-                             ("results", self._build_results), ("quarantine", self._build_quarantine),
-                             ("settings", self._build_settings)):
+                             ("results", self._build_results), ("network", lambda: NetworkPage(self)),
+                             ("timeline", lambda: TimelinePage(self)), ("ioc", lambda: IOCPage(self)),
+                             ("quarantine", self._build_quarantine), ("settings", self._build_settings)):
             self.pages[key] = builder()
             self.stack.addWidget(self.pages[key])
 
@@ -195,7 +155,10 @@ class MainWindow(QMainWindow):
         if key == "quarantine":
             self.refresh_quarantine()
         if key == "dashboard":
+            self._reload_if_changed()
             self.refresh_dashboard()
+        if key == "network" and not self.pages["network"].conns:
+            self.pages["network"].refresh()
 
     # -------------------------------------------------------------- sidebar
     def _build_sidebar(self) -> QWidget:
@@ -215,6 +178,7 @@ class MainWindow(QMainWindow):
         v.addSpacing(18)
         self.nav: dict[str, QPushButton] = {}
         for key, text in (("dashboard", "  Dashboard"), ("scan", "  Scan"), ("results", "  Results"),
+                          ("network", "  Network"), ("timeline", "  Timeline"), ("ioc", "  IOC sweep"),
                           ("quarantine", "  Quarantine"), ("settings", "  Settings")):
             b = QPushButton(text)
             b.setObjectName("Nav")
@@ -285,11 +249,44 @@ class MainWindow(QMainWindow):
         self.rt_btn.clicked.connect(self.toggle_realtime)
         l3.addWidget(self.rt_btn, 0, Qt.AlignLeft)
         for i, c in enumerate((c1, c2, c3)):
-            c.setMinimumHeight(150)
+            c.setMinimumHeight(130)
             grid.addWidget(c, 0, i)
+
+        c4, l4 = card()
+        l4.addWidget(label("Security score", "H2"))
+        srow = QHBoxLayout()
+        self.score_ring = ScoreRing()
+        srow.addWidget(self.score_ring)
+        scol = QVBoxLayout()
+        self.score_grade = label("", "H2")
+        self.score_detail = label("", "Muted", wrap=True)
+        scol.addWidget(self.score_grade)
+        scol.addWidget(self.score_detail, 1)
+        srow.addLayout(scol, 1)
+        l4.addLayout(srow)
+        c5, l5 = card()
+        hrow = QHBoxLayout()
+        hrow.addWidget(label("Score history", "H2"))
+        hrow.addStretch()
+        self.history_caption = label("", "Muted")
+        hrow.addWidget(self.history_caption)
+        l5.addLayout(hrow)
+        self.history_chart = HistoryChart()
+        l5.addWidget(self.history_chart, 1)
+        grid.addWidget(c4, 1, 0)
+        grid.addWidget(c5, 1, 1, 1, 2)
+        for col in range(3):
+            grid.setColumnStretch(col, 1)
         lay.addLayout(grid)
         lay.addStretch()
         return w
+
+    def current_score(self):
+        from malify.updater import local_manifest
+
+        return score_mod.compute(self.findings, definitions_installed=bool(local_manifest(self.cfg)),
+                                 realtime_on=self.watch_worker is not None,
+                                 last_scan_ts=self.summary.get("finished"))
 
     def _status_badge(self, glyph: str, colour: str) -> None:
         self.status_icon.setText(glyph)
@@ -329,6 +326,15 @@ class MainWindow(QMainWindow):
         self.rt_btn.setObjectName("" if rt else "Primary")
         self.rt_btn.style().unpolish(self.rt_btn)
         self.rt_btn.style().polish(self.rt_btn)
+
+        sc = self.current_score()
+        self.score_ring.set_value(sc.value, self.t)
+        self.score_grade.setText(f"{sc.value}/100 · {sc.grade}")
+        self.score_detail.setText("\n".join(f"−{pts}  {why}" for why, pts in sc.deductions[:5])
+                                  or "Nothing is costing you points. Nice.")
+        hist = history.load_history(self.cfg)
+        self.history_chart.set_data(hist, self.t)
+        self.history_caption.setText(f"{len(hist)} scan{'s' if len(hist) != 1 else ''} · bars = important findings")
 
         scanning = self.scan_worker is not None
         self.hero.setEnabled(not scanning)
@@ -380,15 +386,22 @@ class MainWindow(QMainWindow):
         ol.addLayout(crow)
         ol.addSpacing(6)
         ol.addWidget(label("Check for", "H2"))
-        checks = QHBoxLayout()
+        checks = QGridLayout()
+        checks.setHorizontalSpacing(24)
         self.chk_malware = QCheckBox("Malware files")
+        self.chk_procs = QCheckBox("Running processes")
         self.chk_persist = QCheckBox("Startup items")
+        self.chk_ext = QCheckBox("Browser extensions")
+        self.chk_net = QCheckBox("Network connections")
         self.chk_vuln = QCheckBox("Vulnerable software")
-        for c in (self.chk_malware, self.chk_persist, self.chk_vuln):
+        self.chk_posture = QCheckBox("Windows security settings")
+        for i, c in enumerate((self.chk_malware, self.chk_procs, self.chk_persist, self.chk_ext, self.chk_net,
+                               self.chk_vuln, self.chk_posture)):
             c.setChecked(True)
-            checks.addWidget(c)
-        checks.addStretch()
+            checks.addWidget(c, i // 4, i % 4)
+        checks.setColumnStretch(4, 1)
         ol.addLayout(checks)
+        ol.addWidget(label("Custom scans only check the chosen files.", "Muted"))
         brow = QHBoxLayout()
         self.start_btn = QPushButton("Start scan")
         self.start_btn.setObjectName("Primary")
@@ -445,8 +458,10 @@ class MainWindow(QMainWindow):
                 return
             paths = [p]
         opts = ScanOptions(kind, paths, self.chk_malware.isChecked(), self.chk_persist.isChecked(),
-                           self.chk_vuln.isChecked())
-        if not (opts.malware or opts.persistence or opts.vulnerabilities):
+                           self.chk_vuln.isChecked(), self.chk_procs.isChecked(), self.chk_ext.isChecked(),
+                           self.chk_net.isChecked(), self.chk_posture.isChecked())
+        if not any((opts.malware, opts.persistence, opts.vulnerabilities, opts.processes, opts.extensions,
+                    opts.network, opts.posture)):
             QMessageBox.warning(self, "Malify", "Tick at least one thing to check.")
             return
         self.start_scan(opts)
@@ -511,8 +526,11 @@ class MainWindow(QMainWindow):
         self.findings = sorted(s.findings, key=lambda f: -f.rank)
         self.summary = {"kind": s.kind, "started": s.started, "finished": s.finished,
                         "files_scanned": s.files_scanned, "apps_checked": s.apps_checked,
-                        "cancelled": s.cancelled, "errors": s.errors}
+                        "cancelled": s.cancelled, "errors": s.errors, "posture": s.posture}
         self._save_last_scan()
+        if not s.cancelled:
+            history.append_history(self.cfg, history.history_entry(self.summary, self.findings,
+                                                                   self.current_score().value))
         important = sum(1 for f in self.findings if f.rank >= 2)
         self.phase_label.setText(("Scan cancelled" if s.cancelled else "Scan complete")
                                  + f" - {important} important finding{'s' if important != 1 else ''}")
@@ -538,11 +556,16 @@ class MainWindow(QMainWindow):
         self.filter_combo.setCurrentIndex(1 if self.cfg.show_low_severity else 0)
         self.filter_combo.currentIndexChanged.connect(lambda *_: self.populate_results())
         self.type_combo = QComboBox()
-        self.type_combo.addItems(["All types", "Malware", "Suspicious files", "Startup items", "Vulnerable apps"])
+        self.type_combo.addItems(["All types", "Malware", "Suspicious files", "Startup items", "Vulnerable apps",
+                                  "Processes", "Browser extensions", "IOC matches", "Network",
+                                  "Security settings"])
         self.type_combo.currentIndexChanged.connect(lambda *_: self.populate_results())
         export = QPushButton("Export report")
         export.clicked.connect(self.export_report)
-        for x in (self.filter_combo, self.type_combo, export):
+        self.update_all_btn = QPushButton("Update all vulnerable apps")
+        self.update_all_btn.setObjectName("Primary")
+        self.update_all_btn.clicked.connect(self.update_all)
+        for x in (self.update_all_btn, self.filter_combo, self.type_combo, export):
             head.addWidget(x)
         lay.addLayout(head)
         self.results_summary = label("", "Muted")
@@ -587,9 +610,9 @@ class MainWindow(QMainWindow):
 
     def visible_findings(self) -> list[Finding]:
         min_rank = 0 if self.filter_combo.currentIndex() == 1 else 2
-        cat = {1: {"malware"}, 2: {"heuristic"}, 3: {"persistence"}, 4: {"vulnerability"}}.get(
-            self.type_combo.currentIndex())
-        return [f for f in self.findings
+        cat = {1: {"malware"}, 2: {"heuristic"}, 3: {"persistence"}, 4: {"vulnerability"}, 5: {"process"},
+               6: {"extension"}, 7: {"ioc"}, 8: {"network"}, 9: {"posture"}}.get(self.type_combo.currentIndex())
+        return [f for f in sorted(self.findings, key=lambda x: -x.rank)
                 if f.rank >= min_rank and (cat is None or f.category in cat) and not f.details.get("hidden")]
 
     def populate_results(self) -> None:
@@ -612,6 +635,9 @@ class MainWindow(QMainWindow):
             items[3].setToolTip(f.target)
             for c, it in enumerate(items):
                 self.table.setItem(r, c, it)
+        self.update_all_btn.setVisible(IS_WINDOWS and any(
+            f.category == "vulnerability" and not f.details.get("resolved") and not f.details.get("hidden")
+            and "cpe:2.3:o:" not in (f.details.get("cpe") or "") for f in self.findings))
         total = len(self.findings)
         hidden = total - len(rows)
         by = {}
@@ -683,6 +709,17 @@ class MainWindow(QMainWindow):
             info.append(("Why", "; ".join(d["reasons"])))
         if f.category in ("malware", "heuristic"):
             info.append(("Detections", "; ".join(f"{h.get('engine')}: {h.get('rule')}" for h in d.get("hits", []))))
+        if f.category == "process":
+            info += [("Executable", d.get("executable")), ("User", d.get("user") or "?"),
+                     ("Parent PID", d.get("ppid"))]
+        if f.category == "extension":
+            info += [("Extension ID", d.get("id")), ("Version", d.get("version")),
+                     ("Source", "Official store" if d.get("from_store") else "Sideloaded / developer mode"),
+                     ("Permissions", ", ".join(d.get("permissions", [])[:25]) or "none")]
+        if f.category == "network":
+            info += [("Program", d.get("executable")), ("Remote", f"{d.get('remote_ip')}:{d.get('remote_port')}")]
+        if f.category == "ioc":
+            info += [("Indicator", f"{d.get('ioc')} ({d.get('type')})"), ("Found in", d.get("where"))]
         if f.category == "vulnerability":
             info.append(("Installed", f"{d.get('software')} {d.get('version')}"))
             if d.get("fixed_in"):
@@ -706,37 +743,176 @@ class MainWindow(QMainWindow):
         self.detail_text.setHtml("".join(parts))
 
         btns = []
-        if plan.winget_id or (f.category == "vulnerability" and plan.winget_name and IS_WINDOWS):
-            if not plan.open_settings:
-                btns.append(self._btn("Update with winget", lambda: self.run_fix(f, plan), primary=True))
-        if plan.open_settings:
-            btns.append(self._btn("Open Windows Update",
-                                  lambda: QDesktopServices.openUrl(QUrl(plan.open_settings)), primary=True))
-        is_file = f.category in ("malware", "heuristic") and os.path.isfile(f.target)
-        if plan.can_quarantine and f.category in ("malware", "heuristic") and is_file:
-            btns.append(self._btn("Quarantine", lambda: self.quarantine_finding(f), danger=f.rank >= 3))
-        if f.category == "persistence" and d.get("executable") and os.path.isfile(d["executable"]):
-            btns.append(self._btn("Open file location", lambda: open_in_folder(d["executable"])))
+        o = QDesktopServices.openUrl
+        if f.category == "vulnerability" and (plan.winget_id or (plan.winget_name and IS_WINDOWS)) \
+                and not plan.open_settings:
+            btns.append(self._btn("Update with winget", lambda: self.run_fix(f, plan), primary=True))
+        if f.category == "vulnerability" and plan.open_settings:
+            btns.append(self._btn("Open Windows Update", lambda: o(QUrl(plan.open_settings)), primary=True))
+        if f.category == "posture":
+            if plan.fix_ps:
+                btns.append(self._btn("Fix it (admin)", lambda: self.run_elevated_fix(f, plan.fix_ps), primary=True))
+            if plan.open_settings:
+                btns.append(self._btn("Open setting", lambda: self.open_setting(plan.open_settings),
+                                      primary=not plan.fix_ps))
+        if plan.kill_pid:
+            btns.append(self._btn("End process", lambda: self.kill_process(plan.kill_pid, plan.kill_exe,
+                                                                          d.get("name") or f.target, f),
+                                  danger=f.rank >= 3))
+        if plan.block_ip:
+            btns.append(self._btn("Block IP in firewall", lambda: self.block_ip(plan.block_ip, f)))
+        qpath = plan.file_path or (f.target if f.category in ("malware", "heuristic") else None)
+        if plan.can_quarantine and qpath and os.path.isfile(qpath):
+            btns.append(self._btn("Quarantine", lambda: self.quarantine_finding(f, qpath), danger=f.rank >= 3))
+        if plan.browser_page:
+            btns.append(self._btn(f"Open {d.get('browser')} extensions",
+                                  lambda: fixes.open_browser_page(*plan.browser_page)))
         if plan.virustotal:
-            btns.append(self._btn("Check on VirusTotal", lambda: QDesktopServices.openUrl(QUrl(plan.virustotal))))
-        if is_file:
-            btns.append(self._btn("Open file location", lambda: open_in_folder(f.target)))
+            btns.append(self._btn("Check on VirusTotal", lambda: o(QUrl(plan.virustotal))))
+        loc = qpath or (d.get("executable") if f.category in ("persistence", "process", "network") else None)
+        if loc and os.path.isfile(loc):
+            btns.append(self._btn("Open file location", lambda: open_in_folder(loc)))
         if plan.url and plan.url != plan.virustotal:
-            btns.append(self._btn("Download page", lambda: QDesktopServices.openUrl(QUrl(plan.url))))
+            label_txt = {"extension": "Store page", "network": "Look up IP"}.get(f.category, "Download page")
+            btns.append(self._btn(label_txt, lambda: o(QUrl(plan.url))))
         if plan.can_allow and f.sha256:
             btns.append(self._btn("Allow (not a threat)", lambda: self.allow_finding(f)))
         btns.append(self._btn("Hide", lambda: self.hide_finding(f)))
         self._set_actions(btns)
 
-    def quarantine_finding(self, f: Finding) -> None:
+    # ------------------------------------------------------------- actions
+    def _mark(self, f: Finding | None, action: str) -> None:
+        if f is None:
+            return
+        f.details["action"] = action
+        f.details["resolved"] = True
+        self._save_last_scan()
+        self.populate_results()
+        self.refresh_dashboard()
+
+    def kill_process(self, pid: int, exe: str | None, name: str, f: Finding | None = None) -> None:
+        from malify.malware.processes import kill_process
+
+        if QMessageBox.question(self, "End process", f"End {name} (PID {pid})?\n\nUnsaved work in that program "
+                                "will be lost.") != QMessageBox.Yes:
+            return
+        try:
+            msg = kill_process(pid, exe)
+        except Exception as exc:
+            QMessageBox.warning(self, "Malify", f"Couldn't end the process:\n{exc}\n\n"
+                                "It may need administrator rights - try Task Manager.")
+            return
+        self.statusBar().showMessage(msg, 5000)
+        self._mark(f, "Process ended")
+
+    def block_ip(self, ip: str, f: Finding | None = None) -> None:
+        if not IS_WINDOWS:
+            QMessageBox.information(self, "Malify", f"Block {ip} with your firewall, e.g. sudo ufw deny out to {ip}")
+            return
+        if QMessageBox.question(self, "Block IP", f"Add Windows Firewall rules blocking all traffic to and from "
+                                f"{ip}?\n\nWindows will ask for administrator permission.") != QMessageBox.Yes:
+            return
+        self._elevated(fixes.block_ip_rule(ip), f"Blocked {ip} in Windows Firewall", f, "IP blocked")
+
+    def run_elevated_fix(self, f: Finding, command: str) -> None:
+        if QMessageBox.question(self, "Fix setting", f"{f.details.get('fix_text') or 'Apply the fix'}?\n\n"
+                                f"Malify will run (as administrator):\n  {command}\n\n"
+                                "Windows will ask for permission.") != QMessageBox.Yes:
+            return
+        self._elevated(command, "Setting changed - rescan to confirm", f, "Fixed - rescan to confirm")
+
+    def _elevated(self, command: str, ok_msg: str, f: Finding | None, action: str) -> None:
+        from malify.gui.workers import CallWorker
+        from malify.posture import run_elevated_powershell
+
+        def done(ok: bool, rc):
+            if ok and rc == 0:
+                self.statusBar().showMessage(ok_msg, 6000)
+                self._mark(f, action)
+            else:
+                QMessageBox.warning(self, "Malify", "The change wasn't applied (cancelled at the admin prompt, "
+                                    f"or it failed: {rc}).")
+        self.run_worker(CallWorker(run_elevated_powershell, command), done)
+
+    def open_setting(self, target: str) -> None:
+        if ":" in target and not target.lower().endswith(".exe"):
+            QDesktopServices.openUrl(QUrl(target))
+        else:
+            try:
+                subprocess.Popen([target])
+            except OSError as exc:
+                QMessageBox.warning(self, "Malify", f"Couldn't open {target}: {exc}")
+
+    def update_all(self) -> None:
+        from malify.gui.workers import UpdateAllWorker
+
+        jobs = []
+        for f in self.findings:
+            if f.category == "vulnerability" and not f.details.get("resolved") and not f.details.get("hidden"):
+                plan = plan_for(f)
+                if (plan.winget_id or plan.winget_name) and not plan.open_settings:
+                    jobs.append((f.details.get("software") or f.target, plan, f))
+        if not jobs:
+            QMessageBox.information(self, "Malify", "No apps to update with winget. Windows updates go through "
+                                    "Windows Update.")
+            return
+        if not winget_available():
+            QMessageBox.information(self, "Malify", "winget isn't available on this PC.")
+            return
+        names = "\n".join(f"  • {n}" for n, _, _ in jobs)
+        if QMessageBox.question(self, "Update everything", f"Update these {len(jobs)} apps with winget?\n\n{names}"
+                                "\n\nClose them first. Installers may ask for administrator permission.") \
+                != QMessageBox.Yes:
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Updating apps")
+        dlg.resize(680, 420)
+        v = QVBoxLayout(dlg)
+        status = label("Starting…", "H2")
+        v.addWidget(status)
+        bar = QProgressBar()
+        bar.setRange(0, len(jobs))
+        v.addWidget(bar)
+        log = QPlainTextEdit()
+        log.setReadOnly(True)
+        v.addWidget(log, 1)
+        close = QPushButton("Close")
+        close.setEnabled(False)
+        close.clicked.connect(dlg.accept)
+        v.addWidget(close, 0, Qt.AlignRight)
+        w = UpdateAllWorker([(n, p) for n, p, _ in jobs])
+        w.item.connect(lambda i, n, name: (status.setText(f"Updating {name} ({i}/{n})…"), bar.setValue(i - 1),
+                                           log.appendPlainText(f"\n=== {name} ===")))
+        w.output.connect(log.appendPlainText)
+
+        def done(results):
+            bar.setValue(len(jobs))
+            ok = sum(1 for _, good, _ in results if good)
+            status.setText(f"Done: {ok} of {len(results)} updated")
+            log.appendPlainText("\nSummary:\n" + "\n".join(f"  {'✓' if g else '✗'} {n}: {m}"
+                                                             for n, g, m in results))
+            by_name = {n: f for n, _, f in jobs}
+            for n, good, _ in results:
+                if good and n in by_name:
+                    by_name[n].details["action"] = "Updated - rescan to confirm"
+                    by_name[n].details["resolved"] = True
+            self._save_last_scan()
+            self.populate_results()
+            self.refresh_dashboard()
+            close.setEnabled(True)
+        self.run_worker(w, done)
+        dlg.exec()
+
+    def quarantine_finding(self, f: Finding, path: str | None = None) -> None:
         from malify.malware.quarantine import Quarantine
 
+        path = path or f.target
         if QMessageBox.question(self, "Quarantine file",
-                                f"Move this file into quarantine?\n\n{f.target}\n\n"
+                                f"Move this file into quarantine?\n\n{path}\n\n"
                                 "You can restore it later from the Quarantine page.") != QMessageBox.Yes:
             return
         try:
-            qid = Quarantine(self.cfg.quarantine_dir).add(f.target, reason=f.detection)
+            qid = Quarantine(self.cfg.quarantine_dir).add(path, reason=f.detection)
         except OSError as exc:
             QMessageBox.warning(self, "Malify", f"Couldn't quarantine the file:\n{exc}\n\n"
                                 "It may be in use, or need administrator rights.")
@@ -823,21 +999,29 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def _save_last_scan(self) -> None:
-        p = self.cfg.data_dir / "last_scan.json"
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({"summary": self.summary, "findings": [f.to_dict() for f in self.findings]}),
-                     encoding="utf-8")
+        history.save_last_scan(self.cfg, self.summary, self.findings)
+        self._last_mtime = history.last_scan_mtime(self.cfg)
 
     def _load_last_scan(self) -> None:
-        p = self.cfg.data_dir / "last_scan.json"
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-            self.summary = data.get("summary", {})
-            self.findings = [finding_from_dict(d) for d in data.get("findings", [])]
-        except (OSError, ValueError, TypeError):
-            self.summary, self.findings = {}, []
-        self.findings.sort(key=lambda f: -SEVERITY_ORDER.get(f.severity, 0))
+        self.summary, self.findings = history.load_last_scan(self.cfg)
+        self._last_mtime = history.last_scan_mtime(self.cfg)
         self.populate_results()
+
+    def _reload_if_changed(self) -> None:
+        """A scheduled scan (separate process) may have written new results."""
+        if self.scan_worker is None and history.last_scan_mtime(self.cfg) > getattr(self, "_last_mtime", 0):
+            self._load_last_scan()
+
+    def add_findings(self, new: list[Finding], focus_category: str | None = None) -> None:
+        self.findings = sorted(new + self.findings, key=lambda f: -f.rank)
+        self._save_last_scan()
+        if focus_category:
+            idx = {"ioc": 7}.get(focus_category, 0)
+            self.filter_combo.setCurrentIndex(1)
+            self.type_combo.setCurrentIndex(idx)
+        self.populate_results()
+        self.refresh_dashboard()
+        self.navigate("results")
 
     # ----------------------------------------------------------- quarantine
     def _build_quarantine(self) -> QWidget:
@@ -959,6 +1143,45 @@ class MainWindow(QMainWindow):
         lay.addWidget(c)
 
         c, cl = card()
+        cl.addWidget(label("Scheduled scans", "H2"))
+        cl.addWidget(label("Runs in the background through Windows Task Scheduler, even when Malify is closed. "
+                           "You get a notification if anything is found.", "Muted", wrap=True))
+        r1 = QHBoxLayout()
+        self.sch_quick = QCheckBox("Quick scan every day at")
+        self.sch_quick.setChecked(self.cfg.schedule_quick)
+        self.sch_quick_time = QTimeEdit(QTime.fromString(self.cfg.schedule_quick_time, "HH:mm"))
+        self.sch_quick_time.setDisplayFormat("HH:mm")
+        r1.addWidget(self.sch_quick)
+        r1.addWidget(self.sch_quick_time)
+        r1.addStretch()
+        cl.addLayout(r1)
+        r2 = QHBoxLayout()
+        self.sch_full = QCheckBox("Full scan every")
+        self.sch_full.setChecked(self.cfg.schedule_full)
+        self.sch_full_day = QComboBox()
+        self.sch_full_day.addItems(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"])
+        from malify.schedule import DAYS
+        self.sch_full_day.setCurrentIndex(DAYS.index(self.cfg.schedule_full_day)
+                                          if self.cfg.schedule_full_day in DAYS else 6)
+        self.sch_full_time = QTimeEdit(QTime.fromString(self.cfg.schedule_full_time, "HH:mm"))
+        self.sch_full_time.setDisplayFormat("HH:mm")
+        for x in (self.sch_full, self.sch_full_day, QLabel("at"), self.sch_full_time):
+            r2.addWidget(x)
+        r2.addStretch()
+        cl.addLayout(r2)
+        from malify.schedule import start_with_windows
+        self.set_startup = QCheckBox("Start Malify with Windows (in the tray, for real-time protection)")
+        self.set_startup.setChecked(start_with_windows())
+        self.set_notify = QCheckBox("Notify me when new detection definitions are installed")
+        self.set_notify.setChecked(self.cfg.notify_updates)
+        cl.addWidget(self.set_startup)
+        cl.addWidget(self.set_notify)
+        if not IS_WINDOWS:
+            for x in (self.sch_quick, self.sch_full, self.set_startup):
+                x.setEnabled(False)
+        lay.addWidget(c)
+
+        c, cl = card()
         cl.addWidget(label("Exclusions", "H2"))
         cl.addWidget(label("Files and folders Malify never scans.", "Muted"))
         self.excl_list = QListWidget()
@@ -1047,6 +1270,28 @@ class MainWindow(QMainWindow):
         c.nvd_api_key = self.nvd_key.text().strip()
         c.use_clamav = self.set_clam.isChecked()
         c.max_file_size_mb = self.max_size.value()
+        c.notify_updates = self.set_notify.isChecked()
+        from malify import schedule
+        from malify.schedule import DAYS
+        sched_msgs = []
+        new_sched = (self.sch_quick.isChecked(), self.sch_quick_time.time().toString("HH:mm"),
+                     self.sch_full.isChecked(), DAYS[self.sch_full_day.currentIndex()],
+                     self.sch_full_time.time().toString("HH:mm"))
+        old_sched = (c.schedule_quick, c.schedule_quick_time, c.schedule_full, c.schedule_full_day,
+                     c.schedule_full_time)
+        if IS_WINDOWS and new_sched != old_sched:
+            try:
+                sched_msgs.append(schedule.set_scheduled_scan("quick", new_sched[0], new_sched[1]))
+                sched_msgs.append(schedule.set_scheduled_scan("full", new_sched[2], new_sched[4], new_sched[3]))
+            except Exception as exc:
+                QMessageBox.warning(self, "Scheduled scans", f"Couldn't update the schedule:\n{exc}")
+        (c.schedule_quick, c.schedule_quick_time, c.schedule_full, c.schedule_full_day,
+         c.schedule_full_time) = new_sched
+        if IS_WINDOWS and self.set_startup.isChecked() != schedule.start_with_windows():
+            try:
+                schedule.set_start_with_windows(self.set_startup.isChecked())
+            except OSError as exc:
+                QMessageBox.warning(self, "Start with Windows", str(exc))
         rt_running = self.watch_worker is not None
         c.realtime_protection = want_rt
         save_config(c)
@@ -1056,7 +1301,8 @@ class MainWindow(QMainWindow):
             self.start_realtime()
         self.apply_theme()
         self.refresh_dashboard()
-        self.statusBar().showMessage("Settings saved", 3000)
+        self.statusBar().showMessage("Settings saved" + (" · " + " · ".join(sched_msgs) if sched_msgs else ""),
+                                     6000)
 
     # ------------------------------------------------------ definitions / RT
     def update_definitions(self, silent: bool) -> None:
@@ -1075,6 +1321,7 @@ class MainWindow(QMainWindow):
         self.update_btn.setEnabled(False)
         self.update_btn.setText("Updating…")
         self.defs_label.setText("Downloading the latest definitions…")
+        before = (local_manifest(self.cfg) or {}).get("version")
         w = UpdateWorker(self.cfg, force=False)
         w.message.connect(lambda m: self.defs_label.setText(m.strip("[]*+= ")))
 
@@ -1084,6 +1331,13 @@ class MainWindow(QMainWindow):
             self.refresh_dashboard()
             if ok:
                 self.statusBar().showMessage(msg, 5000)
+                after = (local_manifest(self.cfg) or {}).get("version")
+                if after != before and self.cfg.notify_updates and self.tray:
+                    stats = (local_manifest(self.cfg) or {}).get("stats", {})
+                    self.tray.showMessage("Malify definitions updated",
+                                          f"Version {after}: {stats.get('hashes', 0):,} malware hashes, "
+                                          f"{stats.get('yara_files', 0)} rule sets, {stats.get('kev', 0):,} "
+                                          "exploited CVEs", QSystemTrayIcon.Information, 6000)
                 if self.watch_worker:  # reload engines in the watcher
                     self.stop_realtime()
                     self.start_realtime()
@@ -1212,6 +1466,10 @@ def main(argv: list[str] | None = None) -> int:
     app.setWindowIcon(app_icon())
     app.setQuitOnLastWindowClosed(False)
     cfg = load_config()
+    if "--scheduled" in argv:
+        i = argv.index("--scheduled")
+        kind = argv[i + 1] if i + 1 < len(argv) and argv[i + 1] in ("quick", "full") else "quick"
+        return run_scheduled_scan(app, cfg, kind)
     if "--selftest" in argv:  # used by the release build to prove the frozen app starts
         cfg.auto_update = False
         cfg.realtime_protection = False
@@ -1231,3 +1489,50 @@ def main(argv: list[str] | None = None) -> int:
     if "--minimized" not in argv or not win.tray:
         win.show()
     return app.exec()
+
+
+def run_scheduled_scan(app: QApplication, cfg, kind: str) -> int:
+    """Headless scan started by Task Scheduler: update, scan, save, notify, exit."""
+    from malify.gui.workers import ScanOptions, ScanWorker
+    from malify.updater import local_manifest, update
+
+    tray = QSystemTrayIcon(app_icon()) if QSystemTrayIcon.isSystemTrayAvailable() else None
+    if tray:
+        tray.setToolTip(f"Malify - scheduled {kind} scan running")
+        tray.show()
+    if cfg.auto_update:
+        try:
+            update(cfg, log=lambda *_: None)
+        except Exception:
+            pass
+    holder = {}
+    worker = ScanWorker(cfg, ScanOptions(kind))
+    worker.finished.connect(lambda s: holder.setdefault("s", s))
+    worker.run()  # synchronous: we're headless
+    s = holder["s"]
+    findings = sorted(s.findings, key=lambda f: -f.rank)
+    summary = {"kind": f"scheduled {kind}", "started": s.started, "finished": s.finished,
+               "files_scanned": s.files_scanned, "apps_checked": s.apps_checked, "cancelled": False,
+               "errors": s.errors, "posture": s.posture}
+    history.save_last_scan(cfg, summary, findings)
+    sc = score_mod.compute(findings, definitions_installed=bool(local_manifest(cfg)),
+                           realtime_on=cfg.realtime_protection, last_scan_ts=s.finished)
+    history.append_history(cfg, history.history_entry(summary, findings, sc.value))
+    serious = [f for f in findings if f.rank >= 3]
+    if tray:
+        from malify.schedule import gui_command
+
+        def open_app():
+            subprocess.Popen(gui_command(), shell=True)
+            app.quit()
+        tray.messageClicked.connect(open_app)
+        if serious:
+            tray.showMessage("Malify scheduled scan", f"Found {len(serious)} issue(s) that need attention. "
+                             f"Security score {sc.value}/100. Click to review.", QSystemTrayIcon.Warning, 15000)
+        else:
+            tray.showMessage("Malify scheduled scan", f"No threats found. Security score {sc.value}/100.",
+                             QSystemTrayIcon.Information, 6000)
+        QTimer.singleShot(16000 if serious else 7000, app.quit)
+        app.exec()
+        tray.hide()
+    return 0

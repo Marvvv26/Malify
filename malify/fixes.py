@@ -27,6 +27,13 @@ class FixPlan:
     can_allow: bool = False
     virustotal: str | None = None
     open_settings: str | None = None  # e.g. ms-settings:windowsupdate
+    fix_ps: str | None = None         # elevated PowerShell fix (after confirmation + UAC)
+    fix_ps_label: str = "Fix it"
+    kill_pid: int | None = None       # offer "End process"
+    kill_exe: str | None = None
+    block_ip: str | None = None       # offer "Block with firewall"
+    browser_page: tuple[str, str] | None = None  # (browser exe, internal page) e.g. ("chrome", "chrome://extensions")
+    file_path: str | None = None      # file the quarantine / open-location actions act on
 
 
 def _cpe_entry(software: str, cpe_map: dict) -> dict | None:
@@ -43,7 +50,81 @@ def plan_for(f: Finding, cpe_map: dict | None = None) -> FixPlan:
         return _file_plan(f)
     if f.category == "persistence":
         return _persistence_plan(f)
+    if f.category == "process":
+        return _process_plan(f)
+    if f.category == "extension":
+        return _extension_plan(f)
+    if f.category == "network":
+        return _network_plan(f)
+    if f.category == "posture":
+        return _posture_plan(f)
+    if f.category == "ioc":
+        return _ioc_plan(f)
     return FixPlan("Review this finding.")
+
+
+def _process_plan(f: Finding) -> FixPlan:
+    d = f.details
+    bad_file = any(h.get("severity") in ("high", "critical") for h in d.get("file_detections", []))
+    summary = ("End this process, then quarantine its file. If it was running, treat the PC as compromised: "
+               "change passwords from another device." if bad_file else
+               "Check whether you recognise this program and why it's running. End it if you don't.")
+    return FixPlan(summary, kill_pid=d.get("pid"), kill_exe=d.get("executable"), can_quarantine=bad_file,
+                   file_path=d.get("executable"),
+                   virustotal=f"https://www.virustotal.com/gui/file/{f.sha256}" if f.sha256 else None)
+
+
+BROWSER_PAGES = {"Chrome": ("chrome", "chrome://extensions"), "Edge": ("msedge", "edge://extensions"),
+                 "Brave": ("brave", "brave://extensions"), "Vivaldi": ("vivaldi", "vivaldi://extensions"),
+                 "Opera": ("opera", "opera://extensions"), "Firefox": ("firefox", "about:addons"),
+                 "Chromium": ("chromium", "chrome://extensions")}
+
+
+def _extension_plan(f: Finding) -> FixPlan:
+    d = f.details
+    page = BROWSER_PAGES.get(d.get("browser", ""))
+    store = None
+    if d.get("browser") in ("Chrome", "Brave", "Vivaldi", "Chromium") and d.get("from_store"):
+        store = f"https://chromewebstore.google.com/detail/{d.get('id')}"
+    elif d.get("browser") == "Edge" and d.get("from_store"):
+        store = f"https://microsoftedge.microsoft.com/addons/detail/{d.get('id')}"
+    summary = ("Remove this extension now." if f.severity == "critical" else
+               "If you don't recognise or need this extension, remove it." if f.rank >= 2 else
+               "Make sure you trust this extension - it has powerful permissions.")
+    steps = [f"Open {page[1]} in {d.get('browser')} and click Remove" if page else "Remove it in the browser"]
+    return FixPlan(summary, steps, browser_page=page, url=store)
+
+
+def _network_plan(f: Finding) -> FixPlan:
+    d = f.details
+    return FixPlan("End the process and block the IP. A connection to a known C2/botnet server means the PC is "
+                   "probably infected - run a full scan and change passwords from another device.",
+                   kill_pid=d.get("pid"), kill_exe=d.get("executable"), block_ip=d.get("remote_ip"),
+                   file_path=d.get("executable"), can_quarantine=bool(d.get("executable")),
+                   url=f"https://threatfox.abuse.ch/browse.php?search=ioc%3A{d.get('remote_ip')}")
+
+
+def _posture_plan(f: Finding) -> FixPlan:
+    d = f.details
+    return FixPlan(d.get("fix_text") or "Change this Windows setting.", open_settings=d.get("fix_uri"),
+                   fix_ps=d.get("fix_ps"))
+
+
+def _ioc_plan(f: Finding) -> FixPlan:
+    d = f.details
+    where = d.get("where", "")
+    if where == "file system":
+        return FixPlan("This file matches an indicator from your investigation. Quarantine it and preserve a copy "
+                       "of the hash/path for your notes.", can_quarantine=True, file_path=f.target,
+                       virustotal=f"https://www.virustotal.com/gui/file/{f.sha256}" if f.sha256 else None)
+    if where in ("running process", "active connection"):
+        return FixPlan("A live match - contain it: end the process" + (" and block the IP." if d.get("type") == "ip"
+                                                                       else "."),
+                       kill_pid=d.get("pid"), kill_exe=d.get("executable"),
+                       block_ip=d.get("ioc") if d.get("type") == "ip" else None,
+                       file_path=d.get("executable"), can_quarantine=bool(d.get("executable")))
+    return FixPlan("This PC resolved an indicator recently. Check the browser history and processes around that "
+                   "time; consider blocking it.", block_ip=d.get("ioc") if d.get("type") == "ip" else None)
 
 
 def _vuln_plan(f: Finding, cpe_map: dict) -> FixPlan:
@@ -155,3 +236,27 @@ def winget_upgrade(plan: FixPlan, on_output=None) -> tuple[bool, str]:
             continue  # try the next selector
         return False, f"winget exited with code {rc}.\n" + "\n".join(output[-15:])
     return False, "winget couldn't find this app. Use the download link to update it manually."
+
+
+def block_ip_rule(ip: str) -> str:
+    """PowerShell (run elevated) that blocks traffic to/from an IP in Windows Firewall."""
+    import ipaddress
+
+    ip = str(ipaddress.ip_address(ip))  # validates - never interpolate untrusted text
+    return (f"New-NetFirewallRule -DisplayName 'Malify block {ip} (out)' -Direction Outbound -RemoteAddress {ip} "
+            f"-Action Block; New-NetFirewallRule -DisplayName 'Malify block {ip} (in)' -Direction Inbound "
+            f"-RemoteAddress {ip} -Action Block")
+
+
+def open_browser_page(browser_exe: str, page: str) -> bool:
+    """Try to open a browser's internal page (chrome://extensions etc.)."""
+    try:
+        if IS_WINDOWS:
+            subprocess.Popen(["cmd", "/c", "start", "", browser_exe, page], creationflags=getattr(
+                subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            exe = shutil.which(browser_exe) or shutil.which("google-chrome") or browser_exe
+            subprocess.Popen([exe, page])
+        return True
+    except OSError:
+        return False

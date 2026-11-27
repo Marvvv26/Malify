@@ -44,6 +44,8 @@ MB_RECENT = "recent.csv"                                   # last 48h, includes 
 MB_FULL_CANDIDATES = ("full.csv.zip", "full.zip", "full.csv")  # full dump (name tried in order)
 YARA_FORGE_API = "https://api.github.com/repos/YARAHQ/yara-forge/releases/latest"
 YARA_FORGE_ASSET = "yara-forge-rules-core.zip"
+THREATFOX_RECENT = "https://threatfox-api.abuse.ch/v2/files/exports/{key}/recent.json"
+FEODO_BLOCKLIST = "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt"
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 
 S = requests.Session()
@@ -204,6 +206,55 @@ def build_yara(out: Path, extra_rules: Path | None) -> int:
     return len(good)
 
 
+def build_bad_ips(out: Path) -> int:
+    """Known-malicious IPs (C2 / botnet) from ThreatFox (last 48h) and Feodo Tracker."""
+    import ipaddress
+
+    bad: dict[str, str] = {}
+
+    def add(ip: str, desc: str) -> None:
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            return
+        bad.setdefault(ip, desc)
+
+    try:
+        blob = fetch(THREATFOX_RECENT.format(key=abuse_key()))
+        text = unzip_text(blob) if blob[:2] == b"PK" else blob.decode("utf-8", errors="replace")
+        data = json.loads(text)
+        n = 0
+
+        def walk(o):
+            nonlocal n
+            if isinstance(o, dict):
+                if o.get("ioc_type") == "ip:port" and o.get("ioc_value"):
+                    ip = str(o["ioc_value"]).rsplit(":", 1)[0].strip("[]")
+                    add(ip, f"ThreatFox: {o.get('malware_printable') or o.get('threat_type') or 'C2'}")
+                    n += 1
+                for v in o.values():
+                    walk(v)
+            elif isinstance(o, list):
+                for v in o:
+                    walk(v)
+        walk(data)
+        print(f"ThreatFox recent: {n:,} ip:port IOCs")
+    except Exception as exc:
+        print(f"! ThreatFox export failed: {redact(str(exc))[:160]}", file=sys.stderr)
+    try:
+        for line in fetch(FEODO_BLOCKLIST).decode("utf-8", errors="replace").splitlines():
+            if line and not line.startswith("#"):
+                add(line.strip(), "Feodo Tracker: botnet C2")
+    except Exception as exc:
+        print(f"! Feodo Tracker blocklist failed: {redact(str(exc))[:160]}", file=sys.stderr)
+    with gzip.open(out / "bad_ips.txt.gz", "wt", encoding="utf-8") as fh:
+        fh.write("# ip<TAB>description\n")
+        for ip, desc in sorted(bad.items()):
+            fh.write(f"{ip}\t{desc}\n")
+    print(f"bad IPs: {len(bad):,}")
+    return len(bad)
+
+
 def build_kev(out: Path) -> int:
     data = json.loads(fetch(KEV_URL))
     with gzip.open(out / "kev.json.gz", "wt", encoding="utf-8") as fh:
@@ -222,7 +273,8 @@ def sha256(p: Path) -> str:
 def write_manifest(out: Path, stats: dict) -> None:
     files = []
     for name, extract in (("hashes.bin.gz", "gunzip"), ("families.tsv.gz", "gunzip"),
-                          ("yara.pack", "copy"), ("kev.json.gz", "gunzip"), ("cpe_map.json", "copy")):
+                          ("yara.pack", "copy"), ("kev.json.gz", "gunzip"), ("cpe_map.json", "copy"),
+                          ("bad_ips.txt.gz", "gunzip"), ("malicious_extensions.txt", "copy")):
         p = out / name
         files.append({"name": name, "sha256": sha256(p), "size": p.stat().st_size, "extract": extract})
     now = datetime.now(timezone.utc)
@@ -258,8 +310,11 @@ def main() -> int:
         "families": families,
         "yara_files": build_yara(args.out, args.extra_rules),
         "kev": build_kev(args.out),
+        "bad_ips": build_bad_ips(args.out),
     }
     (args.out / "cpe_map.json").write_bytes((ROOT / "malify" / "data" / "cpe_map.json").read_bytes())
+    ext_src = ROOT / "definitions" / "malicious_extensions.txt"
+    (args.out / "malicious_extensions.txt").write_bytes(ext_src.read_bytes() if ext_src.exists() else b"")
     if stats["hashes"] < args.min_hashes or stats["hashes"] < previous:
         print(f"x {stats['hashes']} hashes (previous {previous}) - refusing to publish", file=sys.stderr)
         return 1

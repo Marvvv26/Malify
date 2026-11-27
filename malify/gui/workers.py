@@ -19,6 +19,10 @@ class ScanOptions:
     malware: bool = True
     persistence: bool = True
     vulnerabilities: bool = True
+    processes: bool = True
+    extensions: bool = True
+    network: bool = True
+    posture: bool = True
 
 
 @dataclass
@@ -31,6 +35,7 @@ class ScanSummary:
     cancelled: bool = False
     errors: list[str] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
+    posture: list[dict] = field(default_factory=list)   # all posture checks, passed or not
 
 
 class ScanWorker(QObject):
@@ -98,7 +103,17 @@ class ScanWorker(QObject):
                 summary.files_scanned = scanner.stats.files_scanned
                 self.stats.emit(summary.files_scanned, found)
 
-            if o.persistence and not self.cancel.is_set() and o.kind != "custom":
+            system = o.kind != "custom"   # custom scans only look at the chosen files
+
+            if o.processes and system and not self.cancel.is_set():
+                from malify.malware.processes import scan_processes
+                self.phase.emit("Checking running processes and loaded modules")
+                self.progress.emit(0, 0)
+                for f in scan_processes(scanner, progress=self.current.emit, cancel=self.cancel):
+                    emit_finding(f)
+                self.stats.emit(summary.files_scanned, found)
+
+            if o.persistence and system and not self.cancel.is_set():
                 self.phase.emit("Checking startup items, services and scheduled tasks")
                 self.progress.emit(0, 0)
                 self.current.emit("")
@@ -106,7 +121,30 @@ class ScanWorker(QObject):
                     emit_finding(f)
                 self.stats.emit(summary.files_scanned, found)
 
-            if o.vulnerabilities and not self.cancel.is_set() and o.kind != "custom":
+            if o.extensions and system and not self.cancel.is_set():
+                from malify.malware.extensions import scan_extensions
+                self.phase.emit("Checking browser extensions")
+                self.current.emit("Chrome, Edge, Brave, Firefox…")
+                for f in scan_extensions(self.cfg.definitions_dir):
+                    emit_finding(f)
+
+            if o.network and system and not self.cancel.is_set():
+                from malify.malware.network import scan_network
+                self.phase.emit("Checking network connections")
+                self.current.emit("")
+                for f in scan_network(self.cfg.definitions_dir):
+                    emit_finding(f)
+
+            if o.posture and system and not self.cancel.is_set():
+                from malify import posture
+                self.phase.emit("Checking Windows security settings")
+                self.current.emit("Defender, firewall, BitLocker, Secure Boot, UAC, SMBv1, RDP…")
+                results = posture.run_checks()
+                summary.posture = [r.__dict__ for r in results]
+                for f in posture.to_findings(results):
+                    emit_finding(f)
+
+            if o.vulnerabilities and system and not self.cancel.is_set():
                 self._vuln_phase(summary, emit_finding)
         except Exception as exc:  # surface engine errors in the UI instead of crashing
             summary.errors.append(f"{type(exc).__name__}: {exc}")
@@ -193,3 +231,70 @@ class WatchWorker(QObject):
                   auto_quarantine=True, stop_event=self.stop_event)
         except Exception as exc:
             self.failed.emit(str(exc))
+
+
+class CallWorker(QObject):
+    """Run any blocking callable off the UI thread: finished(ok, result_or_error)."""
+    finished = Signal(bool, object)
+
+    def __init__(self, fn, *args, **kwargs):
+        super().__init__()
+        self.fn, self.args, self.kwargs = fn, args, kwargs
+
+    def run(self) -> None:
+        try:
+            self.finished.emit(True, self.fn(*self.args, **self.kwargs))
+        except Exception as exc:
+            self.finished.emit(False, f"{exc}")
+
+
+class IOCWorker(QObject):
+    current = Signal(str)
+    finished = Signal(bool, object)
+
+    def __init__(self, cfg: Config, iocs, roots: list[str]):
+        super().__init__()
+        self.cfg, self.iocs, self.roots = cfg, iocs, roots
+        self.cancel = threading.Event()
+        self._last = 0.0
+
+    def stop(self) -> None:
+        self.cancel.set()
+
+    def run(self) -> None:
+        from malify.ioc import sweep
+        from malify.malware.scanner import MalwareScanner
+
+        def progress(msg):
+            now = time.monotonic()
+            if now - self._last > 0.1:
+                self._last = now
+                self.current.emit(msg)
+        try:
+            self.finished.emit(True, sweep(self.iocs, MalwareScanner(self.cfg), self.roots, progress, self.cancel))
+        except Exception as exc:
+            self.finished.emit(False, str(exc))
+
+
+class UpdateAllWorker(QObject):
+    """Run winget for several apps one after another."""
+    item = Signal(int, int, str)      # index, total, app name
+    output = Signal(str)
+    finished = Signal(object)         # list of (name, ok, message)
+
+    def __init__(self, jobs: list[tuple[str, object]]):
+        super().__init__()
+        self.jobs = jobs
+        self.cancel = threading.Event()
+
+    def run(self) -> None:
+        from malify.fixes import winget_upgrade
+
+        results = []
+        for i, (name, plan) in enumerate(self.jobs):
+            if self.cancel.is_set():
+                break
+            self.item.emit(i + 1, len(self.jobs), name)
+            ok, msg = winget_upgrade(plan, on_output=self.output.emit)
+            results.append((name, ok, msg.splitlines()[0] if msg else ""))
+        self.finished.emit(results)

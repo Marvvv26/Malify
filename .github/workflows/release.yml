@@ -16,6 +16,10 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      # Optional code signing: add a base64 .pfx as WINDOWS_CERT_PFX and its password as WINDOWS_CERT_PASSWORD
+      SIGN_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+      SIGN_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,6 +36,14 @@ jobs:
 
       - name: Build Malify.exe (desktop) + malify-cli.exe (command line)
         run: pyinstaller --noconfirm --distpath dist --workpath build installer/malify.spec
+
+      - name: Code-sign executables (only if a certificate is configured)
+        if: env.SIGN_PFX != ''
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\cert.pfx", [Convert]::FromBase64String($env:SIGN_PFX))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+          & $signtool sign /f "$env:RUNNER_TEMP\cert.pfx" /p $env:SIGN_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 dist\Malify\Malify.exe dist\Malify\malify-cli.exe
 
       - name: Smoke test the frozen builds
         shell: bash
@@ -51,6 +63,10 @@ jobs:
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
           & $iscc /DAppVersion=${{ steps.v.outputs.version }} /DSourceDir=..\dist\Malify installer\malify.iss
+          if ($env:SIGN_PFX) {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+            & $signtool sign /f "$env:RUNNER_TEMP\cert.pfx" /p $env:SIGN_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 (Get-ChildItem dist\Malify-Setup-*.exe).FullName
+          }
           Compress-Archive -Path dist\Malify\* -DestinationPath dist\Malify-${{ steps.v.outputs.version }}-portable.zip
           Get-ChildItem dist\*.exe, dist\*.zip | ForEach-Object {
             (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower() + "  " + $_.Name | Out-File -Append -Encoding ascii dist\SHA256SUMS.txt

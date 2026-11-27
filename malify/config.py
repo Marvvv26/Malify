@@ -55,6 +55,13 @@ class Config:
     auto_update: bool = True         # update definitions when the app starts
     realtime_protection: bool = False
     show_low_severity: bool = False  # show low/informational findings in the results list
+    notify_updates: bool = True      # tray notification when new definitions are installed
+    # Scheduled scans (Windows Task Scheduler)
+    schedule_quick: bool = False
+    schedule_quick_time: str = "13:00"
+    schedule_full: bool = False
+    schedule_full_day: str = "SUN"
+    schedule_full_time: str = "13:30"
 
     @property
     def data_dir(self) -> Path:

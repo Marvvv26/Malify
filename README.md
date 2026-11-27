@@ -21,13 +21,26 @@ published as a GitHub release. The app downloads and verifies them with `malify 
 Download **`Malify-Setup-x.y.z.exe`** from the [latest release](https://github.com/Marvvv26/Malify/releases/latest) and run it.
 It installs per-user, so no admin prompt.
 
-* **Dashboard:** protection status, definitions version, last scan, real-time protection switch
-* **Scan:** Quick / Full / Custom, choosing malware, startup items and vulnerable software, with live progress and cancel
+* **Dashboard:** protection status, **security score (0-100)** with what's costing points, **score history chart**,
+  definitions version, last scan, real-time protection switch
+* **Scan:** Quick / Full / Custom with live progress and cancel. It checks malware files, **running processes and loaded
+  DLLs**, startup items, **browser extensions** (Chrome, Edge, Brave, Vivaldi, Opera, Firefox), **network connections
+  to known C2/botnet IPs** (abuse.ch ThreatFox + Feodo Tracker), vulnerable software, and **Windows security settings**
+  (Defender real-time/tamper/cloud/PUA, firewall, BitLocker, Secure Boot, UAC, SMBv1, RDP/NLA, auto-logon,
+  Windows Update service, SmartScreen, LSA protection)
+* **Network:** live view of which programs are connected where; end the process, block the IP, look it up
+* **Timeline:** what appeared in the last 1/7/30 days: new executables/scripts, services (event 7045), scheduled
+  tasks, Run-key changes, installed apps, extensions. Suspicious locations are highlighted, with CSV export
+* **IOC sweep:** paste or import hashes (MD5/SHA1/SHA256), IPs, domains and file names (defanged values are fine)
+  and hunt for them in files, running processes, live connections, the DNS cache and the hosts file
+* **Scheduled scans:** daily quick and/or weekly full scan via Task Scheduler, with a notification when issues are found
+* **Update all vulnerable apps** in one go with winget; **Fix it (admin)** buttons for insecure Windows settings
 * **Results:** severity-sorted findings with fix advice and one-click actions: **Quarantine**, **Allow**,
   **Check on VirusTotal**, **Open file location**, **Update with winget** (asks first), **Download page**, **Windows Update**
 * **Quarantine:** restore or delete quarantined files
 * **Settings:** theme (follows Windows light/dark by default), auto-update, watched folders, exclusions, NVD API key
-* Tray icon. Closing the window keeps real-time protection running.
+* Tray icon. Closing the window keeps real-time protection running. Optional start-with-Windows, and a
+  notification when new definitions are installed.
 
 The installer optionally starts Malify with Windows and adds `malify-cli` to PATH.
 
@@ -51,7 +64,8 @@ malify vuln                   # vulnerable software, KEV first
 malify watch                  # near-real-time protection for Downloads/Desktop
 ```
 
-Other commands: `malify persistence --all`, `malify quarantine list|restore <id>|delete <id>|purge`,
+Other commands: `malify system` (processes, extensions, network), `malify posture`, `malify ioc iocs.txt`,
+`malify timeline --days 7 --suspicious`, `malify persistence --all`, `malify quarantine list|restore <id>|delete <id>|purge`,
 `malify status`, `malify config show|allow <sha256>|exclude <path>`, `malify vuln --inventory`, `malify vuln --python`.
 
 Exit codes: `0` clean · `1` a finding at or above `--fail-on` severity (default `high`) · `2` error / incomplete lookup.
@@ -85,6 +99,12 @@ To ship an app release: bump `__version__` in `malify/__init__.py`, then either 
 * **Software → CPE mappings** for the Windows vulnerability scanner: `malify/data/cpe_map.json`.
 
 Pushing changes to these files triggers a definitions rebuild automatically.
+
+## Code signing (optional)
+
+Add a code-signing certificate as repository secrets `WINDOWS_CERT_PFX` (base64 of the .pfx) and
+`WINDOWS_CERT_PASSWORD`. The release workflow then signs `Malify.exe`, `malify-cli.exe` and the installer,
+which removes the SmartScreen warning once the certificate has built reputation. Without them, builds are unsigned.
 
 ## How updates are protected
 

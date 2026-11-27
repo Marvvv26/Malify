@@ -151,6 +151,66 @@ def cmd_vuln(args, cfg: Config) -> int:
     return exit_code(findings, args.fail_on)
 
 
+def cmd_posture(args, cfg: Config) -> int:
+    from malify import posture
+    from malify.report import print_findings
+
+    results = posture.run_checks()
+    if not results:
+        print("Security settings checks are only available on Windows.")
+        return 0
+    for r in results:
+        mark = "PASS" if r.passed else ("FAIL" if r.passed is False else " ?  ")
+        print(f"[{mark}] {r.title}: {r.detail}")
+    findings = posture.to_findings(results)
+    print()
+    print_findings(findings, _console())
+    write_reports(args, cfg, findings, "posture", {})
+    return exit_code(findings, args.fail_on)
+
+
+def cmd_system(args, cfg: Config) -> int:
+    """Running processes, browser extensions and network connections."""
+    from malify.malware.extensions import scan_extensions
+    from malify.malware.network import scan_network
+    from malify.malware.processes import scan_processes
+    from malify.malware.scanner import MalwareScanner
+    from malify.report import print_findings
+
+    findings = scan_processes(MalwareScanner(cfg)) + scan_extensions(cfg.definitions_dir) + \
+        scan_network(cfg.definitions_dir)
+    print_findings(findings, _console())
+    write_reports(args, cfg, findings, "system", {})
+    return exit_code(findings, args.fail_on)
+
+
+def cmd_ioc(args, cfg: Config) -> int:
+    from malify import ioc
+    from malify.malware.scanner import MalwareScanner
+    from malify.report import print_findings
+
+    iocs = ioc.parse_file(args.file)
+    print(f"Loaded {iocs.summary()} from {args.file}")
+    roots = args.paths or (full_scan_paths() if args.full else quick_scan_paths())
+    findings = ioc.sweep(iocs, MalwareScanner(cfg), roots)
+    print_findings(findings, _console())
+    write_reports(args, cfg, findings, "ioc", {"indicators": iocs.summary()})
+    return exit_code(findings, args.fail_on)
+
+
+def cmd_timeline(args, cfg: Config) -> int:
+    from malify import timeline
+
+    events = timeline.build(days=args.days, own_dir=str(cfg.data_dir))
+    for e in events:
+        if args.suspicious and not e.suspicious:
+            continue
+        flag = "!" if e.suspicious else " "
+        print(f"{flag} {timeline.fmt_ts(e.ts)}  {e.kind:15} {e.item}  {e.detail}")
+    print(f"\n{len(events)} events in the last {args.days} day(s)")
+    return 0
+
+
 def cmd_watch(args, cfg: Config) -> int:
     from malify.malware.scanner import MalwareScanner
     from malify.malware.watcher import watch
@@ -285,6 +345,26 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--inventory", action="store_true", help="just list installed software")
     add_report_args(s)
     s.set_defaults(func=cmd_vuln)
+
+    s = sub.add_parser("posture", help="check Windows security settings (Defender, firewall, BitLocker...)")
+    add_report_args(s)
+    s.set_defaults(func=cmd_posture)
+
+    s = sub.add_parser("system", help="check running processes, browser extensions and network connections")
+    add_report_args(s)
+    s.set_defaults(func=cmd_system)
+
+    s = sub.add_parser("ioc", help="sweep this PC for indicators (hashes, IPs, domains, file names) from a file")
+    s.add_argument("file", help="text/CSV/JSON file containing indicators")
+    s.add_argument("paths", nargs="*", help="folders to search (default: quick-scan locations)")
+    s.add_argument("--full", action="store_true", help="search all local drives")
+    add_report_args(s)
+    s.set_defaults(func=cmd_ioc)
+
+    s = sub.add_parser("timeline", help="what appeared on this PC recently")
+    s.add_argument("--days", type=int, default=7)
+    s.add_argument("--suspicious", action="store_true", help="only show suspicious events")
+    s.set_defaults(func=cmd_timeline)
 
     s = sub.add_parser("watch", help="near-real-time protection for folders (Downloads/Desktop by default)")
     s.add_argument("paths", nargs="*")

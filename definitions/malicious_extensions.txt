@@ -1,0 +1,2 @@
+# Known-malicious browser extension IDs, one per line: <extension id><TAB><description>
+# Add IDs from incident reports / vendor advisories. Shipped with the daily definitions update.
