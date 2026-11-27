@@ -106,14 +106,8 @@ def dns_cache() -> list[tuple[str, str]]:
     """(name, data) pairs from the Windows DNS client cache."""
     if not IS_WINDOWS:
         return []
-    try:
-        r = subprocess.run(["powershell.exe", "-NoProfile", "-Command",
-                            "Get-DnsClientCache | Select-Object Entry,Data | ConvertTo-Json -Compress"],
-                           capture_output=True, text=True, timeout=60, creationflags=_NO_WINDOW)
-        data = json.loads(r.stdout) if r.stdout.strip() else []
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        return []
-    data = data if isinstance(data, list) else [data]
+    from malify import winps
+    data = winps.run_json("Get-DnsClientCache | Select-Object Entry,Data", timeout=60, as_list=True)
     return [(str(d.get("Entry", "")).lower(), str(d.get("Data", ""))) for d in data]
 
 

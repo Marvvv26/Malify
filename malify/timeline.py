@@ -7,7 +7,6 @@ browser extensions.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
@@ -47,14 +46,8 @@ def _filetime_to_unix(ft: int) -> float:
 
 
 def _ps_json(script: str):
-    try:
-        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                            f"{script} | ConvertTo-Json -Depth 3 -Compress"], capture_output=True, text=True,
-                           timeout=120, creationflags=_NO_WINDOW)
-        data = json.loads(r.stdout) if r.stdout.strip() else []
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        return []
-    return data if isinstance(data, list) else [data]
+    from malify import winps
+    return winps.run_json(script, timeout=180, as_list=True)
 
 
 def _parse_dt(s) -> float | None:

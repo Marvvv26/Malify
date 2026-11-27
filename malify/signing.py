@@ -6,14 +6,13 @@ and checked in one batch so verifying hundreds of files costs one PowerShell sta
 
 from __future__ import annotations
 
-import base64
 import json
 import re
 import subprocess
 
+from malify import winps
 from malify.config import IS_WINDOWS
 
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SIGNABLE = (".exe", ".dll", ".sys", ".msi", ".ps1", ".psm1", ".scr", ".cpl", ".ocx", ".cat", ".appx",
             ".msix", ".vbs", ".js")
 
@@ -64,14 +63,8 @@ def verify(paths: list[str], timeout: int = 300) -> dict[str, dict]:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(chunk, fh)
-            env = dict(os.environ, MALIFY_SIG_LIST=list_file)
-            # -EncodedCommand: a multi-line script passed with -Command can be mangled by
-            # Windows argument parsing; base64 UTF-16LE always arrives intact.
-            encoded = base64.b64encode(_SCRIPT.encode("utf-16-le")).decode()
-            r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                                "-EncodedCommand", encoded], capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=timeout, creationflags=_NO_WINDOW, env=env)
-            LAST_ERROR = (r.stderr.strip() or ("" if r.stdout.strip() else f"exit {r.returncode}, no output"))[:2000]
+            r = winps.run(_SCRIPT, timeout, env={"MALIFY_SIG_LIST": list_file})
+            LAST_ERROR = winps.LAST_STDERR or ("" if r.stdout.strip() else f"exit {r.returncode}, no output")
             data = json.loads(r.stdout) if r.stdout.strip() else []
         except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
             LAST_ERROR = f"{type(exc).__name__}: {exc}"

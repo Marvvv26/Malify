@@ -7,7 +7,6 @@ command that the user confirms (and Windows asks UAC for).
 
 from __future__ import annotations
 
-import json
 import subprocess
 from dataclasses import dataclass, field
 
@@ -52,13 +51,8 @@ def _reg_key_exists(hive, path: str) -> bool:
 
 
 def _ps_json(script: str, timeout: int = 60):
-    try:
-        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                            f"{script} | ConvertTo-Json -Depth 3 -Compress"],
-                           capture_output=True, text=True, timeout=timeout, creationflags=_NO_WINDOW)
-        return json.loads(r.stdout) if r.stdout.strip() else None
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        return None
+    from malify import winps
+    return winps.run_json(script, timeout)
 
 
 def windows_checks() -> list[CheckResult]:
@@ -234,8 +228,8 @@ def run_elevated_powershell(command: str) -> int:
 
     # -EncodedCommand avoids every quoting problem between the two PowerShell layers.
     encoded = base64.b64encode(command.encode("utf-16-le")).decode()
+    from malify import winps
+
     wrapper = ("$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden "
                f"-ArgumentList '-NoProfile','-EncodedCommand','{encoded}'; exit $p.ExitCode")
-    r = subprocess.run(["powershell.exe", "-NoProfile", "-Command", wrapper], capture_output=True, text=True,
-                       creationflags=_NO_WINDOW)
-    return r.returncode
+    return winps.run(wrapper, timeout=600).returncode
