@@ -56,8 +56,16 @@ class VTClient:
         headers = kw.pop("headers", {})
         headers["x-apikey"] = self.key
         r = session().request(method, url, headers=headers, timeout=kw.pop("timeout", 60), **kw)
-        if r.status_code == 401:
-            raise VTError("VirusTotal rejected the API key (check it in Settings).")
+        if r.status_code in (401, 403):
+            detail = ""
+            try:
+                err = (r.json() or {}).get("error") or {}
+                if err:
+                    detail = f" ({err.get('code', '')}: {err.get('message', '')})"
+            except (ValueError, AttributeError):
+                pass
+            raise VTError(f"VirusTotal rejected the API key{detail}. Copy the key from your VirusTotal profile > "
+                          "API key, and make sure your VirusTotal email address is confirmed.")
         if r.status_code == 429:
             raise VTError("VirusTotal quota exceeded (free keys: 4 lookups/minute, 500/day). Try again later.")
         return r
@@ -79,6 +87,12 @@ class VTClient:
             out = summarise(r.json())
         self.cache.set(sha256, out)
         return out
+
+    def test(self) -> str:
+        """Check the key works (looks up the harmless EICAR test file)."""
+        eicar = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"
+        vt = self.lookup(eicar, use_cache=False)
+        return f"Key works - EICAR test file: {vt.get('malicious', 0)}/{vt.get('total', 0)} engines"
 
     def upload(self, path: str | Path, on_wait=None) -> str:
         """Upload a file for analysis; returns the analysis id."""

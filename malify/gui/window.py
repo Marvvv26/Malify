@@ -890,6 +890,14 @@ class MainWindow(QMainWindow):
                 pending.discard(("sig", f.id))
                 if ok and res.get(path):
                     f.details["signature"] = res[path]
+                    engines = {h.get("engine") for h in f.details.get("hits", [])}
+                    if res[path].get("valid") and f.category == "heuristic" and engines <= {"heuristic"} \
+                            and f.severity != "informational":
+                        f.details["original_severity"] = f.severity
+                        f.severity = "informational"
+                        f.details.setdefault("notes", []).append(
+                            f"Downgraded: validly signed by {res[path].get('signer')}")
+                        self.populate_results_keep_selection()
                     self._save_last_scan()
                     self._refresh_if_selected(f)
             self.run_worker(CallWorker(signing.verify, [path]), got_sig)
@@ -943,6 +951,24 @@ class MainWindow(QMainWindow):
         w.error.connect(on_main(on_error))
         w.status.connect(on_main(lambda m: self.statusBar().showMessage(m, 0 if m else 1)))
         self.run_worker(w, lambda: [pending.discard(("vt", fid)) for fid, _ in jobs])
+
+    def test_vt_key(self) -> None:
+        from malify.gui.workers import CallWorker
+        from malify.virustotal import VTClient
+
+        key = self.vt_key.text().strip() or os.environ.get("MALIFY_VT_API_KEY", "")
+        if not key:
+            QMessageBox.information(self, "VirusTotal", "Paste your API key first.")
+            return
+        if len(key) != 64:
+            QMessageBox.warning(self, "VirusTotal", f"That key is {len(key)} characters long - VirusTotal API keys "
+                                "are 64 characters. Copy it from your VirusTotal profile > API key.")
+            return
+        self.statusBar().showMessage("Testing VirusTotal key…")
+        self.run_worker(CallWorker(lambda: VTClient(key, self.cfg.cache_dir).test()),
+                        lambda ok, msg: (self.statusBar().clearMessage(),
+                                         (QMessageBox.information if ok else QMessageBox.warning)(
+                                             self, "VirusTotal", str(msg))))
 
     def vt_upload(self, f: Finding, path: str) -> None:
         from malify.gui.workers import VTWorker
@@ -1409,6 +1435,7 @@ class MainWindow(QMainWindow):
         self.vt_key.setPlaceholderText("Using environment variable" if os.environ.get("MALIFY_VT_API_KEY")
                                        else "Paste your VirusTotal API key")
         vrow.addWidget(self.vt_key, 1)
+        vrow.addWidget(self._btn("Test key", self.test_vt_key))
         vrow.addWidget(self._btn("Get a free key", lambda: QDesktopServices.openUrl(
             QUrl("https://www.virustotal.com/gui/join-us"))))
         cl.addLayout(vrow)
@@ -1492,6 +1519,10 @@ class MainWindow(QMainWindow):
         c.watch_paths = [self.watch_list.item(i).text() for i in range(self.watch_list.count())]
         c.exclude_paths = [self.excl_list.item(i).text() for i in range(self.excl_list.count())]
         c.nvd_api_key = self.nvd_key.text().strip()
+        if self.vt_key.text().strip() != c.vt_api_key:
+            for f in self.findings:      # retry lookups that failed with the old key
+                f.details.pop("vt_error", None)
+            self._save_last_scan()
         c.vt_api_key = self.vt_key.text().strip()
         c.vt_auto_lookup = self.vt_auto.isChecked()
         c.use_clamav = self.set_clam.isChecked()
