@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "malify"
+dynamic = ["version"]
+description = "Open-source anti-malware and vulnerability scanner with daily signed definition updates"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+  "yara-python>=4.5",
+  "requests>=2.31",
+  "rich>=13.7",
+  "watchdog>=4.0",
+  "cryptography>=42",
+  "cvss>=3.1",
+]
+
+[project.scripts]
+malify = "malify.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "malify.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["malify*"]
+
+[tool.setuptools.package-data]
+malify = ["rules/*.yar", "data/*.json"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = ["B008", "E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "tests"]

@@ -1,0 +1,2 @@
+# Extra SHA256 hashes to block (one per line). Merged into the daily definitions build.
+# Use this for IOCs from your own investigations.

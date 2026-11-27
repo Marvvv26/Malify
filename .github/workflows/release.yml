@@ -1,0 +1,41 @@
+name: Release app
+
+on:
+  push:
+    tags: ["v*"]              # git tag v0.1.0 && git push --tags
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: malify-windows-x64.exe
+          - os: ubuntu-latest
+            artifact: malify-linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Build single-file binary
+        shell: bash
+        run: |
+          pyinstaller --onefile --name malify \
+            --add-data "malify/rules${{ runner.os == 'Windows' && ';' || ':' }}malify/rules" \
+            --add-data "malify/data${{ runner.os == 'Windows' && ';' || ':' }}malify/data" \
+            --collect-all yara \
+            malify/__main__.py
+          if [ "${{ runner.os }}" = "Windows" ]; then mv dist/malify.exe "dist/${{ matrix.artifact }}"; else mv dist/malify "dist/${{ matrix.artifact }}"; fi
+          ( cd dist && sha256sum "${{ matrix.artifact }}" > "${{ matrix.artifact }}.sha256" )
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/${{ matrix.artifact }}
+            dist/${{ matrix.artifact }}.sha256
+          generate_release_notes: true
