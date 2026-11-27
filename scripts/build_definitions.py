@@ -37,9 +37,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from malify.malware.hashdb import build_hashdb  # noqa: E402
 
-MB_FULL = "https://bazaar.abuse.ch/export/txt/sha256/full/"
-MB_RECENT_TXT = "https://bazaar.abuse.ch/export/txt/sha256/recent/"
-MB_RECENT_CSV = "https://bazaar.abuse.ch/export/csv/recent/"
+# abuse.ch retired the keyless bazaar.abuse.ch/export/* URLs (HTTP 410) in Oct 2026.
+# Exports now live under mb-api with the Auth-Key IN THE URL PATH (a header gets a 404).
+MB_EXPORT_BASE = "https://mb-api.abuse.ch/v2/files/exports/{key}/"
+MB_RECENT = "recent.csv"                                   # last 48h, includes family names
+MB_FULL_CANDIDATES = ("full.csv.zip", "full.zip", "full.csv")  # full dump (name tried in order)
 YARA_FORGE_API = "https://api.github.com/repos/YARAHQ/yara-forge/releases/latest"
 YARA_FORGE_ASSET = "yara-forge-rules-core.zip"
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
@@ -48,9 +50,17 @@ S = requests.Session()
 S.headers["User-Agent"] = "Malify-definitions-builder"
 
 
-def abuse_headers() -> dict:
+def abuse_key() -> str:
     key = os.environ.get("ABUSECH_AUTH_KEY", "").strip()
-    return {"Auth-Key": key} if key else {}
+    if not key:
+        raise SystemExit("x ABUSECH_AUTH_KEY is not set. Get a free key at https://auth.abuse.ch/ and add it "
+                         "as a repository secret (Settings -> Secrets and variables -> Actions).")
+    return key
+
+
+def redact(text: str) -> str:
+    key = os.environ.get("ABUSECH_AUTH_KEY", "").strip()
+    return text.replace(key, "***") if key else text
 
 
 def fetch(url: str, **kw) -> bytes:
@@ -65,46 +75,85 @@ def unzip_text(blob: bytes) -> str:
         return zf.read(name).decode("utf-8", errors="replace")
 
 
-def build_hashes(out: Path, extra_hashes: Path | None) -> int:
-    lines: list[str] = []
+def _csv_rows(blob: bytes) -> list[list[str]]:
+    text = unzip_text(blob) if blob[:2] == b"PK" else blob.decode("utf-8", errors="replace")
+    lines = [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
+    return list(csv.reader(lines, skipinitialspace=True))
+
+
+def fetch_malwarebazaar() -> tuple[list[str], dict[str, str]]:
+    """Return (sha256 list, {sha256: family}) from the MalwareBazaar v2 exports."""
+    base = MB_EXPORT_BASE.format(key=abuse_key())
+    hashes: list[str] = []
+    families: dict[str, str] = {}
+
+    def ingest(rows: list[list[str]]) -> int:
+        n = 0
+        for rec in rows:
+            # first_seen, sha256, md5, sha1, reporter, file_name, file_type, mime, signature, ...
+            if len(rec) > 1 and len(rec[1]) == 64:
+                h = rec[1].lower()
+                hashes.append(h)
+                n += 1
+                if len(rec) > 8 and rec[8] not in ("n/a", ""):
+                    families[h] = rec[8]
+        return n
+
     try:
-        blob = fetch(MB_FULL, headers=abuse_headers())
-        lines = unzip_text(blob).splitlines() if blob[:2] == b"PK" else blob.decode().splitlines()
-        print(f"MalwareBazaar full export: {len(lines):,} lines")
+        n = ingest(_csv_rows(fetch(base + MB_RECENT)))
+        print(f"MalwareBazaar recent: {n:,} samples")
     except Exception as exc:
-        print(f"! full export failed ({exc}); falling back to recent", file=sys.stderr)
+        raise SystemExit(f"x MalwareBazaar recent export failed: {redact(str(exc))}") from None
+
+    for name in MB_FULL_CANDIDATES:
         try:
-            lines = fetch(MB_RECENT_TXT, headers=abuse_headers()).decode().splitlines()
-        except Exception as exc2:
-            print(f"! recent export failed too: {exc2}", file=sys.stderr)
+            n = ingest(_csv_rows(fetch(base + name)))
+            print(f"MalwareBazaar full dump ({name}): {n:,} samples")
+            break
+        except Exception as exc:
+            print(f"  full dump '{name}' unavailable: {redact(str(exc))[:120]}", file=sys.stderr)
+    return hashes, families
+
+
+def read_previous_hashes(path: Path | None) -> list[str]:
+    """Carry forward yesterday's hash DB so coverage accumulates even with only the 48h export."""
+    if not path or not path.exists():
+        return []
+    raw = gzip.decompress(path.read_bytes()) if path.suffix == ".gz" else path.read_bytes()
+    return [raw[i:i + 32].hex() for i in range(0, len(raw) - len(raw) % 32, 32)]
+
+
+def read_previous_families(path: Path | None) -> dict[str, str]:
+    if not path or not path.exists():
+        return {}
+    out = {}
+    for line in gzip.decompress(path.read_bytes()).decode("utf-8", errors="replace").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and len(parts[0]) == 64:
+            out[parts[0]] = parts[1]
+    return out
+
+
+def build_hashes(out: Path, extra_hashes: Path | None, previous_dir: Path | None) -> tuple[int, int, int]:
+    """Returns (total hashes, previous count, families)."""
+    mb_hashes, mb_families = fetch_malwarebazaar()
+    prev = read_previous_hashes(previous_dir / "hashes.bin.gz" if previous_dir else None)
+    lines = prev + mb_hashes
     if extra_hashes and extra_hashes.exists():
         lines += extra_hashes.read_text().splitlines()
     count = build_hashdb(lines, out / "hashes.bin")
     with open(out / "hashes.bin", "rb") as fin, gzip.open(out / "hashes.bin.gz", "wb", 9) as gout:
         gout.write(fin.read())
     (out / "hashes.bin").unlink()
-    print(f"hash DB: {count:,} unique SHA256")
-    return count
+    print(f"hash DB: {count:,} unique SHA256 ({len(set(prev)):,} carried forward)")
 
-
-def build_families(out: Path) -> int:
-    rows = 0
-    try:
-        blob = fetch(MB_RECENT_CSV, headers=abuse_headers())
-        text = unzip_text(blob) if blob[:2] == b"PK" else blob.decode("utf-8", errors="replace")
-        data = [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
-        with gzip.open(out / "families.tsv.gz", "wt", encoding="utf-8") as fh:
-            for rec in csv.reader(data, skipinitialspace=True):
-                # first_seen, sha256, md5, sha1, reporter, file_name, file_type, mime, signature, ...
-                if len(rec) > 8 and len(rec[1]) == 64 and rec[8] not in ("n/a", ""):
-                    fh.write(f"{rec[1].lower()}\t{rec[8]}\n")
-                    rows += 1
-    except Exception as exc:
-        print(f"! families export failed: {exc}", file=sys.stderr)
-        with gzip.open(out / "families.tsv.gz", "wt", encoding="utf-8"):
-            pass
-    print(f"families: {rows:,}")
-    return rows
+    families = read_previous_families(previous_dir / "families.tsv.gz" if previous_dir else None)
+    families.update(mb_families)
+    with gzip.open(out / "families.tsv.gz", "wt", encoding="utf-8") as fh:
+        for h, fam in sorted(families.items()):
+            fh.write(f"{h}\t{fam}\n")
+    print(f"families: {len(families):,}")
+    return count, len(set(prev)), len(families)
 
 
 def build_yara(out: Path, extra_rules: Path | None) -> int:
@@ -186,19 +235,25 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=ROOT / "dist" / "definitions")
     ap.add_argument("--extra-hashes", type=Path, default=ROOT / "definitions" / "extra_hashes.txt")
     ap.add_argument("--extra-rules", type=Path, default=ROOT / "definitions" / "yara")
-    ap.add_argument("--min-hashes", type=int, default=1000,
+    ap.add_argument("--previous", type=Path, default=None,
+                    help="folder holding the previous release's hashes.bin.gz / families.tsv.gz to carry forward")
+    ap.add_argument("--min-hashes", type=int, default=100,
                     help="fail the build if fewer hashes than this (protects users from an empty update)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
+    hashes, previous, families = build_hashes(args.out, args.extra_hashes, args.previous)
     stats = {
-        "hashes": build_hashes(args.out, args.extra_hashes),
-        "families": build_families(args.out),
+        "hashes": hashes,
+        "families": families,
         "yara_files": build_yara(args.out, args.extra_rules),
         "kev": build_kev(args.out),
     }
     (args.out / "cpe_map.json").write_bytes((ROOT / "malify" / "data" / "cpe_map.json").read_bytes())
-    if stats["hashes"] < args.min_hashes:
-        print(f"x only {stats['hashes']} hashes - refusing to publish", file=sys.stderr)
+    if stats["hashes"] < args.min_hashes or stats["hashes"] < previous:
+        print(f"x {stats['hashes']} hashes (previous {previous}) - refusing to publish", file=sys.stderr)
+        return 1
+    if stats["yara_files"] == 0:
+        print("x no community YARA rules compiled - refusing to publish", file=sys.stderr)
         return 1
     write_manifest(args.out, stats)
     return 0

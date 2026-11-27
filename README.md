@@ -47,7 +47,7 @@ Never commit real malware to this repo; GitHub's policies prohibit it, and only 
 2. **Create a signing key:** `python scripts/generate_signing_key.py`
    * Private key → *Settings → Secrets and variables → Actions → New repository secret* named `MALIFY_SIGNING_KEY`
    * Public key → set as the default `definitions_public_key` in `malify/config.py` (and/or via `malify config set`)
-3. **(Recommended) abuse.ch key:** get a free Auth-Key at <https://auth.abuse.ch/> and add it as the secret `ABUSECH_AUTH_KEY`.
+3. **abuse.ch key (required):** get a free Auth-Key at <https://auth.abuse.ch/> and add it as the secret `ABUSECH_AUTH_KEY`. abuse.ch retired its keyless exports in Oct 2026, so the hash feed needs it. Hashes accumulate day by day, carried forward from the previous release.
 4. `definitions_url` in `malify/config.py` already points at this repo's `definitions` release (change it if you fork).
 5. **Actions tab → "Update definitions" → Run workflow.** After that it runs daily at 03:17 UTC and publishes to the rolling `definitions` release.
 

@@ -32,12 +32,19 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Fetch previous definitions (to carry hashes forward)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p previous
+          gh release download definitions -p hashes.bin.gz -p families.tsv.gz -D previous || echo "no previous release yet"
+
       - name: Build definitions
         env:
           ABUSECH_AUTH_KEY: ${{ secrets.ABUSECH_AUTH_KEY }}
           MALIFY_SIGNING_KEY: ${{ secrets.MALIFY_SIGNING_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python scripts/build_definitions.py --out dist/definitions
+        run: python scripts/build_definitions.py --out dist/definitions --previous previous
 
       - name: Smoke-test the bundle
         run: |
