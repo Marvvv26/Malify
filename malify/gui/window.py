@@ -55,7 +55,7 @@ from malify.fixes import FixPlan, plan_for, winget_available
 from malify.gui import theme as th
 from malify.gui.charts import HistoryChart, ScoreRing
 from malify.gui.tools import IOCPage, NetworkPage, TimelinePage
-from malify.gui.ui import card, fmt_time, label, open_in_folder, page
+from malify.gui.ui import card, fmt_time, init_main_thread_invoker, label, on_main, open_in_folder, page
 from malify.gui.workers import FixWorker, ScanOptions, ScanSummary, ScanWorker, UpdateWorker, WatchWorker
 
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -72,6 +72,7 @@ def app_icon() -> QIcon:
 class MainWindow(QMainWindow):
     def __init__(self, cfg: Config, app: QApplication, start_minimized: bool = False):
         super().__init__()
+        init_main_thread_invoker()
         self.cfg = cfg
         self.app = app
         self.findings: list[Finding] = []
@@ -132,9 +133,9 @@ class MainWindow(QMainWindow):
         if hasattr(worker, "finished"):
             worker.finished.connect(thread.quit)
             if on_finished:
-                worker.finished.connect(on_finished)
-        thread.finished.connect(lambda: self._threads.remove((thread, worker))
-                                if (thread, worker) in self._threads else None)
+                worker.finished.connect(on_main(on_finished))
+        thread.finished.connect(on_main(lambda: self._threads.remove((thread, worker))
+                                        if (thread, worker) in self._threads else None))
         self._threads.append((thread, worker))
         thread.start()
         return thread
@@ -467,6 +468,8 @@ class MainWindow(QMainWindow):
         self.start_scan(opts)
 
     def start_scan(self, opts: ScanOptions) -> None:
+        import logging
+        logging.getLogger("malify").info("scan start %s", opts)
         if self.scan_worker is not None:
             self.navigate("scan")
             return
@@ -483,8 +486,8 @@ class MainWindow(QMainWindow):
         w.phase.connect(self.phase_label.setText)
         w.progress.connect(self._on_progress)
         w.current.connect(self._on_current)
-        w.stats.connect(lambda files, n: (self.stat_files.setText(f"{files:,}"),
-                                          self.stat_threats.setText(str(n))))
+        w.stats.connect(on_main(lambda files, n: (self.stat_files.setText(f"{files:,}"),
+                                          self.stat_threats.setText(str(n)))))
         w.finding.connect(self._on_finding)
         self.scan_worker = w
         self.run_worker(w, self._on_scan_finished)
@@ -517,6 +520,9 @@ class MainWindow(QMainWindow):
             self.stat_time.setText(f"{s // 60}:{s % 60:02d}")
 
     def _on_scan_finished(self, s: ScanSummary) -> None:
+        import logging
+        logging.getLogger("malify").info("scan finished: %d findings, %d files, errors=%s", len(s.findings),
+                                         s.files_scanned, s.errors)
         self.scan_worker = None
         self.start_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
@@ -673,8 +679,9 @@ class MainWindow(QMainWindow):
             item = self.action_row.takeAt(0)
             w = item.widget()
             if w:
+                # hide + deleteLater only: the button being clicked may be one of these, and
+                # destroying it immediately (setParent(None)) inside its own click handler crashes Qt.
                 w.hide()
-                w.setParent(None)
                 w.deleteLater()
         for b in buttons:
             self.action_row.addWidget(b)
@@ -932,9 +939,9 @@ class MainWindow(QMainWindow):
             pending.discard(("vt", fid))
             by_id[fid].details["vt_error"] = msg
             self._refresh_if_selected(by_id[fid])
-        w.result.connect(on_result)
-        w.error.connect(on_error)
-        w.status.connect(lambda m: self.statusBar().showMessage(m, 0 if m else 1))
+        w.result.connect(on_main(on_result))
+        w.error.connect(on_main(on_error))
+        w.status.connect(on_main(lambda m: self.statusBar().showMessage(m, 0 if m else 1)))
         self.run_worker(w, lambda: [pending.discard(("vt", fid)) for fid, _ in jobs])
 
     def vt_upload(self, f: Finding, path: str) -> None:
@@ -947,10 +954,10 @@ class MainWindow(QMainWindow):
                 "containing personal or company data.") != QMessageBox.Yes:
             return
         w = VTWorker(self.cfg, [(f.id, f.sha256)], upload_path=path)
-        w.result.connect(lambda fid, vt: (self._apply_vt(f, vt), self._save_last_scan(),
-                                          self.populate_results_keep_selection()))
-        w.error.connect(lambda fid, msg: QMessageBox.warning(self, "VirusTotal", msg))
-        w.status.connect(lambda m: self.statusBar().showMessage(m, 0 if m else 1))
+        w.result.connect(on_main(lambda fid, vt: (self._apply_vt(f, vt), self._save_last_scan(),
+                                          self.populate_results_keep_selection())))
+        w.error.connect(on_main(lambda fid, msg: QMessageBox.warning(self, "VirusTotal", msg)))
+        w.status.connect(on_main(lambda m: self.statusBar().showMessage(m, 0 if m else 1)))
         self.run_worker(w)
 
     def vt_check_all(self) -> None:
@@ -1075,8 +1082,8 @@ class MainWindow(QMainWindow):
         close.clicked.connect(dlg.accept)
         v.addWidget(close, 0, Qt.AlignRight)
         w = UpdateAllWorker([(n, p) for n, p, _ in jobs])
-        w.item.connect(lambda i, n, name: (status.setText(f"Updating {name} ({i}/{n})…"), bar.setValue(i - 1),
-                                           log.appendPlainText(f"\n=== {name} ===")))
+        w.item.connect(on_main(lambda i, n, name: (status.setText(f"Updating {name} ({i}/{n})…"), bar.setValue(i - 1),
+                                           log.appendPlainText(f"\n=== {name} ==="))))
         w.output.connect(log.appendPlainText)
 
         def done(results):
@@ -1435,6 +1442,9 @@ class MainWindow(QMainWindow):
         r.addWidget(self.max_size)
         r.addStretch()
         cl.addLayout(r)
+        logs_btn = QPushButton("Open logs / crash reports")
+        logs_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.cfg.data_dir / "logs"))))
+        cl.addWidget(logs_btn, 0, Qt.AlignLeft)
         open_data = QPushButton("Open data folder")
         open_data.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.cfg.data_dir))))
         cl.addWidget(open_data, 0, Qt.AlignLeft)
@@ -1539,7 +1549,7 @@ class MainWindow(QMainWindow):
         self.defs_label.setText("Downloading the latest definitions…")
         before = (local_manifest(self.cfg) or {}).get("version")
         w = UpdateWorker(self.cfg, force=False)
-        w.message.connect(lambda m: self.defs_label.setText(m.strip("[]*+= ")))
+        w.message.connect(on_main(lambda m: self.defs_label.setText(m.strip("[]*+= "))))
 
         def done(ok: bool, msg: str):
             self.update_btn.setEnabled(True)
@@ -1572,8 +1582,8 @@ class MainWindow(QMainWindow):
             return
         w = WatchWorker(self.cfg)
         w.finding.connect(self._on_realtime_finding)
-        w.failed.connect(lambda msg: (QMessageBox.warning(self, "Real-time protection", msg),
-                                      self.stop_realtime()))
+        w.failed.connect(on_main(lambda msg: (QMessageBox.warning(self, "Real-time protection", msg),
+                                      self.stop_realtime())))
         self.watch_worker = w
         self.watch_thread = QThread(self)
         w.moveToThread(self.watch_thread)
@@ -1612,6 +1622,50 @@ class MainWindow(QMainWindow):
             self.tray.showMessage("Malify blocked a threat" if act == "quarantined" else "Malify detection",
                                   f"{f.detection}\n{Path(f.target).name}\n{act}",
                                   QSystemTrayIcon.Warning, 10000)
+
+    # -------------------------------------------------------- crash reporting
+    def show_error(self, exc_type, exc, report_path) -> None:
+        """A bug was caught - tell the user without killing the app (at most every 10 s)."""
+        now = time.monotonic()
+        if now - getattr(self, "_last_error_dialog", 0) < 10:
+            return
+        self._last_error_dialog = now
+        text = report_path.read_text(encoding="utf-8") if report_path and report_path.exists() else \
+            f"{exc_type.__name__}: {exc}"
+        self._crash_dialog("Something went wrong", "Malify hit an error but kept running. The details below "
+                           "were saved to the logs folder.", text)
+
+    def check_previous_crash(self) -> None:
+        from malify import crash
+        report = crash.previous_crash(self.cfg.data_dir)
+        if report:
+            self._crash_dialog("Malify closed unexpectedly", "Malify crashed last time it ran. Sending the report "
+                               "helps get it fixed.", report)
+
+    def _crash_dialog(self, title: str, intro: str, report: str) -> None:
+        from malify import crash
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(title)
+        dlg.resize(720, 460)
+        v = QVBoxLayout(dlg)
+        v.addWidget(label(title, "H2"))
+        v.addWidget(label(intro, "Muted", wrap=True))
+        box = QPlainTextEdit(report)
+        box.setReadOnly(True)
+        box.setStyleSheet("font-family: Consolas, monospace; font-size: 9pt;")
+        v.addWidget(box, 1)
+        row = QHBoxLayout()
+        row.addWidget(self._btn("Copy report", lambda: (QApplication.clipboard().setText(report),
+                                                        self.statusBar().showMessage("Crash report copied", 3000))))
+        row.addWidget(self._btn("Open logs folder", lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(crash.logs_dir(self.cfg.data_dir))))))
+        row.addWidget(self._btn("Report on GitHub", lambda: QDesktopServices.openUrl(
+            QUrl(crash.github_issue_url(report))), primary=True))
+        row.addStretch()
+        row.addWidget(self._btn("Close", dlg.accept))
+        v.addLayout(row)
+        dlg.exec()
 
     # ----------------------------------------------------------------- tray
     def _build_tray(self) -> None:
@@ -1670,6 +1724,9 @@ def main(argv: list[str] | None = None) -> int:
     from malify.config import load_config
 
     argv = sys.argv if argv is None else argv
+    from malify import crash
+    from malify.config import default_data_dir
+    crash.install(default_data_dir())
     if IS_WINDOWS:
         try:  # own taskbar icon/group instead of python.exe's
             import ctypes
@@ -1702,9 +1759,13 @@ def main(argv: list[str] | None = None) -> int:
             print(msg, flush=True)
         win.quit_app()
         return 0 if ok else 1
+    crash._on_error = on_main(win.show_error)    # non-fatal exceptions -> dialog, app keeps running
     if "--minimized" not in argv or not win.tray:
         win.show()
-    return app.exec()
+    QTimer.singleShot(800, win.check_previous_crash)
+    rc = app.exec()
+    crash.mark_clean_exit(cfg.data_dir)
+    return rc
 
 
 def run_scheduled_scan(app: QApplication, cfg, kind: str) -> int:

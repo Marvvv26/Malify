@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QObject, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
 
@@ -62,3 +62,40 @@ def open_in_folder(path: str) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
 
 
+
+
+class _MainThreadInvoker(QObject):
+    """Runs callables on the thread this object lives in (the GUI thread).
+
+    Qt runs a lambda/closure connected to a worker's signal on the WORKER thread, and
+    touching widgets from there crashes the app. Bound methods of main-thread QObjects
+    are queued correctly, so we funnel every callback through this object's slot."""
+    call = Signal(object, object)
+
+    def __init__(self):
+        super().__init__()
+        self.call.connect(self._run)
+
+    @Slot(object, object)
+    def _run(self, fn, args) -> None:
+        fn(*args)
+
+
+_INVOKER: _MainThreadInvoker | None = None
+
+
+def init_main_thread_invoker() -> None:
+    """Call once from the GUI thread after QApplication exists."""
+    global _INVOKER
+    if _INVOKER is None:
+        _INVOKER = _MainThreadInvoker()
+
+
+def on_main(fn):
+    """Wrap ``fn`` so that, whichever thread calls the wrapper, ``fn`` runs on the GUI thread."""
+    if fn is None:
+        return None
+
+    def wrapper(*args):
+        _INVOKER.call.emit(fn, args)
+    return wrapper

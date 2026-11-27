@@ -433,6 +433,8 @@ def main(argv: list[str] | None = None) -> int:
         print("An item id is required", file=sys.stderr)
         return 2
     cfg = load_config()
+    from malify import crash
+    crash.install(cfg.data_dir)
     try:
         return args.func(args, cfg)
     except KeyboardInterrupt:

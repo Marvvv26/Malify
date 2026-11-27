@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from malify.gui.ui import card, label, open_in_folder, page
+from malify.gui.ui import card, label, on_main, open_in_folder, page
 
 
 def make_table(headers: list[str], stretch_col: int) -> QTableWidget:
@@ -349,8 +349,8 @@ class IOCPage(QWidget):
         self.run_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self.worker = IOCWorker(self.win.cfg, self.iocs, roots)
-        self.worker.current.connect(lambda m: self.status.setText(
-            self.status.fontMetrics().elidedText(m, Qt.ElideMiddle, max(200, self.status.width()))))
+        self.worker.current.connect(on_main(lambda m: self.status.setText(
+            self.status.fontMetrics().elidedText(m, Qt.ElideMiddle, max(200, self.status.width())))))
         self.win.run_worker(self.worker, self._done)
 
     def _done(self, ok: bool, result) -> None:
