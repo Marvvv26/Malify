@@ -13,6 +13,7 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -77,9 +78,16 @@ def local_manifest(cfg: Config) -> dict | None:
 
 
 def install_from_dir(src: Path, manifest_bytes: bytes, cfg: Config) -> dict:
-    """Verify and install a set of downloaded definition files from ``src``."""
+    """Verify and install a set of downloaded definition files from ``src``.
+
+    The files are verified and unpacked into a new folder definitions/v-<version>-<n>, then
+    definitions/CURRENT is switched to it with an atomic replace of that small text file. The
+    old version is deleted afterwards if nothing has it open; otherwise on a later update."""
     manifest = json.loads(manifest_bytes)
-    staging = Path(tempfile.mkdtemp(prefix="malify-defs-"))
+    root = cfg.data_dir / "definitions"
+    root.mkdir(parents=True, exist_ok=True)
+    safe_ver = "".join(c for c in str(manifest.get("version", "x")) if c.isalnum() or c in ".-_")[:40] or "x"
+    staging = Path(tempfile.mkdtemp(prefix=f"v-{safe_ver}-", dir=root))
     try:
         for f in manifest.get("files", []):
             path = src / f["name"]
@@ -98,22 +106,39 @@ def install_from_dir(src: Path, manifest_bytes: bytes, cfg: Config) -> dict:
             else:
                 shutil.copy2(path, staging / f["name"])
         (staging / "manifest.json").write_bytes(manifest_bytes)
-        # Atomic-ish swap: move old aside, move new in, delete old.
-        target = cfg.definitions_dir
-        # Plain-text rules left by <= 0.2.0: delete them in place first. Moving them makes
-        # Defender rescan (and quarantine) them, which looks alarming.
-        shutil.rmtree(target / "yara", ignore_errors=True)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        backup = target.with_name(target.name + ".old")
-        if backup.exists():
-            shutil.rmtree(backup, ignore_errors=True)
-        if target.exists():
-            target.rename(backup)
-        shutil.move(str(staging), str(target))
-        shutil.rmtree(backup, ignore_errors=True)
-    finally:
+    except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
+        raise
+    # Switch: write CURRENT.tmp then atomically replace CURRENT (nobody keeps it open).
+    tmp = root / "CURRENT.tmp"
+    tmp.write_text(staging.name, encoding="utf-8")
+    os.replace(tmp, root / "CURRENT")
+    cleanup_old(cfg)
     return manifest
+
+
+def cleanup_old(cfg: Config) -> None:
+    """Best-effort removal of inactive definition versions and the old flat layout.
+    Anything still in use (e.g. a running scan's memory-mapped hash DB) is left for next time."""
+    root = cfg.data_dir / "definitions"
+    active = cfg.definitions_dir
+    for p in root.iterdir() if root.exists() else []:
+        if p == active or p.name in ("CURRENT", "CURRENT.tmp"):
+            continue
+        try:
+            if p.is_dir():
+                # Delete the hash DB first: if a running scanner still has it mapped this fails on
+                # Windows and we leave the whole version alone, so that scanner keeps a complete set.
+                hb = p / "hashes.bin"
+                if hb.exists():
+                    hb.unlink()
+                shutil.rmtree(p)
+            else:
+                p.unlink()              # legacy flat files (hashes.bin, manifest.json, ...)
+        except OSError:
+            pass
+    legacy = cfg.data_dir / "definitions.old"
+    shutil.rmtree(legacy, ignore_errors=True)
 
 
 def update(cfg: Config, force: bool = False, log=print) -> dict:
@@ -139,7 +164,7 @@ def update(cfg: Config, force: bool = False, log=print) -> dict:
         current = local_manifest(cfg)
         # Older builds stored rules as plain .yar files, which other AV products flag;
         # always reinstall to replace them with the encoded pack.
-        legacy_plaintext = (cfg.definitions_dir / "yara").exists()
+        legacy_plaintext = (cfg.definitions_dir / "yara").exists() or (cfg.data_dir / "definitions" / "yara").exists()
         if current and current.get("version") == manifest.get("version") and not force and not legacy_plaintext:
             log(f"[=] Definitions already up to date ({manifest.get('version')})")
             return manifest

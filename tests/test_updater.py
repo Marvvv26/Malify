@@ -55,3 +55,56 @@ def test_signature():
     verify_signature(data, sig, pub)
     with pytest.raises(UpdateError):
         verify_signature(data + b" ", sig, pub)
+
+
+def test_update_while_definitions_in_use(tmp_path, monkeypatch):
+    """Windows can't rename a folder with an open/memory-mapped file inside it (the 0.4.x
+    'Access is denied ... definitions -> definitions.old' error). Installs must never rename
+    the live folder, and must cope with old files that can't be deleted yet."""
+    import os
+    from pathlib import Path
+
+    cfg = load_config()
+    src = tmp_path / "src"
+    src.mkdir()
+    install_from_dir(src, _bundle(src), cfg)
+    first = cfg.definitions_dir
+    scanner = MalwareScanner(cfg)                  # holds hashes.bin memory-mapped, like real-time protection
+    assert len(scanner.hashdb) == 1
+
+    def no_rename(*a, **k):
+        raise PermissionError(5, "Access is denied")
+    monkeypatch.setattr(Path, "rename", no_rename)
+    monkeypatch.setattr(os, "rename", no_rename)
+    real_unlink = Path.unlink
+
+    def locked_unlink(self, *a, **k):
+        if self.name == "hashes.bin" and self.parent == first:
+            raise PermissionError(5, "in use")
+        return real_unlink(self, *a, **k)
+    monkeypatch.setattr(Path, "unlink", locked_unlink)
+
+    src2 = tmp_path / "src2"
+    src2.mkdir()
+    manifest = json.loads(_bundle(src2))
+    manifest["version"] = "2"
+    install_from_dir(src2, json.dumps(manifest).encode(), cfg)
+    assert cfg.definitions_dir != first and cfg.definitions_dir.name.startswith("v-2-")
+    assert (cfg.definitions_dir / "hashes.bin").exists()
+    assert first.exists() and (first / "hashes.bin").exists()   # in-use version left intact
+    assert len(scanner.hashdb) == 1                              # old scanner still works
+    assert MalwareScanner(cfg).engine_status()["hash_signatures"] == 1
+
+
+def test_legacy_flat_layout_migrates(tmp_path):
+    cfg = load_config()
+    legacy = cfg.data_dir / "definitions"
+    legacy.mkdir(parents=True)
+    (legacy / "hashes.bin").write_bytes(b"\0" * 32)
+    (legacy / "manifest.json").write_text('{"version": "old"}')
+    assert cfg.definitions_dir == legacy
+    src = tmp_path / "src"
+    src.mkdir()
+    install_from_dir(src, _bundle(src), cfg)
+    assert cfg.definitions_dir.parent == legacy
+    assert not (legacy / "hashes.bin").exists() and not (legacy / "manifest.json").exists()

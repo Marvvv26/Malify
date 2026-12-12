@@ -72,7 +72,20 @@ class Config:
 
     @property
     def definitions_dir(self) -> Path:
-        return self.data_dir / "definitions"
+        """The active definitions folder.
+
+        Updates install into a fresh versioned subfolder (definitions/v-<version>) and then
+        point definitions/CURRENT at it, so a folder that's in use (the hash DB is memory-
+        mapped by scans and real-time protection) is never renamed or overwritten - Windows
+        refuses that with "Access is denied". Older layouts kept files directly in definitions/."""
+        root = self.data_dir / "definitions"
+        try:
+            name = (root / "CURRENT").read_text(encoding="utf-8").strip()
+        except OSError:
+            return root
+        if name and "/" not in name and "\\" not in name and (root / name).is_dir():
+            return root / name
+        return root
 
     @property
     def quarantine_dir(self) -> Path:
