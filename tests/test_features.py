@@ -160,3 +160,32 @@ def test_one_failing_check_does_not_stop_the_others(monkeypatch):
     w.run()
     assert ran == ["network"]
     assert any(e.startswith("Browser extensions:") for e in out["s"].errors)
+
+
+def test_firefox_system_addons_not_flagged(tmp_path, monkeypatch):
+    import json as _json
+    prof = tmp_path / "Profiles" / "abc.default-release"
+    prof.mkdir(parents=True)
+    addons = [
+        {"id": "webcompat@mozilla.org", "type": "extension", "location": "app-system-addons", "signedState": 4,
+         "userPermissions": {"permissions": ["webRequestBlocking", "cookies"], "origins": ["<all_urls>"]},
+         "defaultLocale": {"name": "Web Compatibility Interventions"}},
+        {"id": "addons-search-detection@mozilla.com", "type": "extension", "location": "app-profile",
+         "signedState": 3, "userPermissions": {"permissions": ["webRequestBlocking"], "origins": ["<all_urls>"]},
+         "defaultLocale": {"name": "Add-ons Search Detection"}},
+        {"id": "ublock0@raymondhill.net", "type": "extension", "location": "app-profile", "signedState": 2,
+         "userPermissions": {"permissions": ["webRequestBlocking"], "origins": ["<all_urls>"]},
+         "defaultLocale": {"name": "uBlock Origin"}},
+        {"id": "evil@helper.biz", "type": "extension", "location": "app-profile", "signedState": 2,
+         "foreignInstall": True, "userPermissions": {"permissions": ["proxy"], "origins": ["<all_urls>"]},
+         "defaultLocale": {"name": "Helper"}},
+    ]
+    (prof / "extensions.json").write_text(_json.dumps({"addons": addons}))
+    monkeypatch.setattr(extensions, "_firefox_roots", lambda: [tmp_path / "Profiles"])
+    found = {e.ext_id: e for e in extensions.firefox_extensions()}
+    assert "webcompat@mozilla.org" not in found and "addons-search-detection@mozilla.com" not in found
+    assert found["ublock0@raymondhill.net"].from_store
+    assert not found["evil@helper.biz"].from_store       # sideloaded by another program
+    sev = {k: (extensions.assess(v, {}) or None) for k, v in found.items()}
+    assert sev["ublock0@raymondhill.net"].severity == "low"
+    assert sev["evil@helper.biz"].severity == "high"
